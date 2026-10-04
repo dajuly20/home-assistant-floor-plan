@@ -257,7 +257,7 @@ Sensors (`sensor.xxx`) are the most common way to display numerical values like 
 
 When you name a furniture piece `sensor.temperature_living_room`, the plugin automatically sets the display type to **Label** (`state-label`) — meaning the current state value is shown as text directly on the floor plan, e.g. **"21.5 °C"**.
 
-> This is the only entity type where the default is Label instead of Icon. Every other entity type defaults to Icon.
+> Sensors and [climate entities](#climate-entities) are the only entity types where the default is Label instead of Icon. Every other entity type defaults to Icon.
 
 ### Sensor Setup
 
@@ -347,6 +347,60 @@ With a specific attribute (e.g. `battery_level`):
 * Reduce scale (e.g. 70%) to make the text smaller and less intrusive
 * Use Display Condition **Available** to hide the label when the sensor is offline
 
+## Climate Entities
+
+`climate.xxx` entities (thermostats, AC units, radiator valves, etc.) default to the same combined-oval label used for [multiple sensor values](#the-additional-entities-field), showing the HVAC mode plus both temperature readings in one pill — e.g. **"Idle · 29.4 °C · 7.0 °C"**.
+
+### Default Behavior
+
+| Property | Climate default |
+| -------- | ---------------- |
+| Display type | Label (`state-label`, combined oval) |
+| Primary line | HVAC mode / state (e.g. "Idle", "Heating") |
+| Additional entities | `<entity>\|current_temperature`, `<entity>\|temperature` |
+| Tap action | More Info — opens HA's native climate dialog (mode dial, +/- buttons, etc.) |
+
+### YAML Example
+
+A climate entity with default settings generates one pill out of three stacked `state-label` elements — the mode, the current temperature, and the target temperature:
+
+```yaml
+- type: state-label
+  entity: climate.living_room
+  title: Living Room Thermostat
+  style:
+    border-radius: 16px
+    padding: 3px 10px 1.65em
+    background-color: rgba(255, 255, 255, 0.3)
+    # ...
+  tap_action:
+    action: more-info
+- type: state-label
+  entity: climate.living_room
+  title: climate.living_room
+  attribute: current_temperature
+  style:
+    background-color: transparent
+    # ...
+  tap_action:
+    action: more-info
+- type: state-label
+  entity: climate.living_room
+  title: climate.living_room
+  attribute: temperature
+  style:
+    background-color: transparent
+    # ...
+  tap_action:
+    action: more-info
+```
+
+### Customizing
+
+Use the **Attribute** / **Additional entities** fields in the entity options panel to show fewer or different values (e.g. drop the target temperature and keep only mode + current temperature), or switch Display Type back to **Icon**.
+
+> Climate markers placed before this default existed keep their previously saved settings (Icon + Toggle). Click **Reset to defaults** in the entity options panel to pick up the new combined-oval + More Info behavior.
+
 ## Person Entities
 
 `person.xxx` entities are supported as floor plan overlays — useful for showing who is home and roughly where they are.
@@ -404,9 +458,11 @@ In the plugin window, enter your HA address in the **HA URL** field, e.g. `http:
 
 #### Option B: Long-Lived Access Token
 
+Use this if your HA instance is on HTTPS (OAuth's localhost redirect doesn't work there) or you simply prefer not to use the browser login flow.
+
 1. In Home Assistant, go to your **Profile → Long-lived access tokens**
 2. Click **"Create token"**, give it a name (e.g. `SweetHome3D`), confirm and copy it immediately
-3. The token is passed to the plugin via the OAuth flow — you do not need to paste it manually
+3. Paste it into the **HA API Token** field in the plugin window (next to the URL/login row) — it's saved as you type, no separate save step needed
 
 ### Step 3 — Fetch entities
 
@@ -415,6 +471,19 @@ Click **"Fetch entities"** to load all entity IDs from HA. The count appears nex
 Click **"Select entities"** to browse the full list in a searchable dialog with a domain filter dropdown.
 
 Click **"Check entities"** to re-run the green/orange matching against the current HA cache at any time.
+
+Right-click an entity in the right tree for **Rename...** (if it's already backed by SH3D furniture), **Open in Home Assistant** (opens its history page in your browser), and **Copy to clipboard**.
+
+### Connection status
+
+The status dot below the URL/token row reflects the *real* state, not just "a token is stored":
+
+| Status | Meaning |
+| ------ | ------- |
+| ⚪ Not logged in | No token saved yet |
+| ⚪ Checking... | Verifying the saved token against HA (runs automatically whenever you open the plugin window) |
+| 🟢 Connected | Token verified against `GET /api/` |
+| 🔴 Login expired - please log in again | A token is saved but HA rejected it (revoked, expired, or HA was reinstalled) — log in again or paste a fresh Long-Lived Access Token |
 
 > [!NOTE]
 > The access token is saved inside your SweetHome3D project file (`.sh3d`). Do not share that file publicly.
@@ -441,6 +510,8 @@ Click **"Check entities"** to re-run the green/orange matching against the curre
 
 * **What does "Use existing renders" do?**
   Skips re-rendering images that already exist in `renders/`. Useful when you've already rendered with one mode and want to switch to another without re-rendering everything.
+
+  The plugin also **automatically detects** whether a re-render is actually needed: it fingerprints everything that affects the rendered images themselves — camera, resolution/format, rendering times, light mixing mode, which lights exist and how they're configured, and any furniture visibility/open conditions (doors, windows, presence-based furniture). Changes to anything else (icons, labels, tap actions, marker position/color, sensors, switches, climate entities, etc.) only affect `floorplan.yaml`, not the images, so they never trigger a re-render. If nothing render-affecting changed since the last successful run, the checkbox above is honored as normal (fast reuse); if something did change, a full re-render is forced for that run regardless of the checkbox, so stale images are never silently reused.
 
 * **My binary sensor icon position is off — what do I do?**
   Auto-position is calculated from the 3D model position. If it's off (especially at non-standard resolutions), manually override the position in the entity options panel.

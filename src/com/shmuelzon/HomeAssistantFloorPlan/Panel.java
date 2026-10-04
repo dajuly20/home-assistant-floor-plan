@@ -52,6 +52,7 @@ import javax.swing.JMenuItem;
 import javax.swing.JPopupMenu;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
+import javax.swing.JPasswordField;
 import javax.swing.JProgressBar;
 import javax.swing.JScrollPane;
 import javax.swing.JSpinner;
@@ -131,6 +132,8 @@ public class Panel extends JPanel implements DialogView {
     private JLabel haUrlLabel;
     private JComboBox<String> haUrlProtocolComboBox;
     private JTextField haUrlTextField;
+    private JLabel haApiTokenLabel;
+    private JPasswordField haApiTokenTextField;
     private JLabel haEntityCountLabel;
     private JLabel haLastFetchedLabel;
     private JButton haLoginButton;
@@ -415,7 +418,6 @@ public class Panel extends JPanel implements DialogView {
         buildEntitiesGroupsTree(otherEntitiesTree, new java.util.HashMap<>());
         otherEntitiesTree.addMouseListener(new java.awt.event.MouseAdapter() {
             private void handleEvent(java.awt.event.MouseEvent event) {
-                if (!event.isPopupTrigger()) return;
                 TreePath path = otherEntitiesTree.getPathForLocation(event.getX(), event.getY());
                 if (path == null) return;
                 DefaultMutableTreeNode node = (DefaultMutableTreeNode) path.getLastPathComponent();
@@ -423,11 +425,37 @@ public class Panel extends JPanel implements DialogView {
                 Object userObj = node.getUserObject();
                 String entityId = (userObj instanceof HaEntityNode)
                     ? ((HaEntityNode) userObj).entityId : userObj.toString();
+
+                if (!event.isPopupTrigger()) {
+                    if (event.getClickCount() == 2 && otherEntitiesTree.isEnabled()) {
+                        Entity entity = findEntityByName(entityId);
+                        if (entity != null) openEntityOptionsPanel(entity);
+                    }
+                    return;
+                }
                 otherEntitiesTree.setSelectionPath(path);
                 JPopupMenu menu = new JPopupMenu();
                 JMenuItem copyItem = new JMenuItem("Copy to clipboard");
                 copyItem.addActionListener(e -> copyToClipboard(entityId));
                 menu.add(copyItem);
+
+                Entity backingEntity = findEntityByName(entityId);
+                if (backingEntity != null) {
+                    JMenuItem renameItem = new JMenuItem("Rename...");
+                    renameItem.addActionListener(e -> renameEntity(otherEntitiesTree, backingEntity));
+                    menu.add(renameItem);
+                }
+
+                JMenuItem openItem = new JMenuItem("Open in Home Assistant");
+                openItem.addActionListener(e -> openEntityInHomeAssistant(entityId));
+                menu.add(openItem);
+
+                if (backingEntity != null) {
+                    JMenuItem optionsItem = new JMenuItem("Options...");
+                    optionsItem.addActionListener(e -> openEntityOptionsPanel(backingEntity));
+                    menu.add(optionsItem);
+                }
+
                 menu.show(otherEntitiesTree, event.getX(), event.getY());
             }
             public void mousePressed(java.awt.event.MouseEvent event) { handleEvent(event); }
@@ -732,6 +760,19 @@ public class Panel extends JPanel implements DialogView {
         haUrlProtocolComboBox.addActionListener(e ->
             controller.setHaUrl((String)haUrlProtocolComboBox.getSelectedItem() + haUrlTextField.getText()));
 
+        haApiTokenLabel = new JLabel();
+        haApiTokenLabel.setText(resource.getString("HomeAssistantFloorPlan.Panel.haApiTokenLabel.text"));
+        haApiTokenTextField = new JPasswordField(20);
+        haApiTokenTextField.setText(controller.getHaApiToken());
+        haApiTokenTextField.setToolTipText("Paste a Home Assistant Long-Lived Access Token here instead of using Login to HA");
+        haApiTokenTextField.getDocument().addDocumentListener(new SimpleDocumentListener() {
+            @Override
+            public void executeUpdate(DocumentEvent e) {
+                controller.setHaApiToken(new String(haApiTokenTextField.getPassword()).trim());
+                updateTokenStatusLabel();
+            }
+        });
+
         haLoginButton = new JButton();
         haLoginButton.setText(resource.getString("HomeAssistantFloorPlan.Panel.haLoginButton.text"));
         haLoginButton.setToolTipText(resource.getString("HomeAssistantFloorPlan.Panel.haLoginButton.tooltip"));
@@ -899,6 +940,24 @@ public class Panel extends JPanel implements DialogView {
         int standardGap = Math.round(2 * SwingTools.getResolutionScale());
         Insets insets = new Insets(0, standardGap, 0, standardGap);
         int currentGridYIndex = 0;
+
+        /* Build-verification banner: shown only for dev/test builds (anything that isn't an
+         * exact release tag, e.g. "before-device-groups-6-g9f25fa1" or a raw commit hash from
+         * `git describe --always --tags`), so it's unmistakable at a glance whether a locally
+         * built jar - as opposed to a proper tagged release - is the one actually loaded.
+         * Hidden entirely for a clean release version (e.g. "v0.15.7"). */
+        String buildVersion = resource.containsKey("version") ? resource.getString("version") : "";
+        String buildTime = resource.containsKey("buildTime") ? resource.getString("buildTime") : "";
+        boolean isReleaseVersion = buildVersion.matches("v?\\d+\\.\\d+\\.\\d+");
+        JLabel testBanner = new JLabel(
+            isReleaseVersion ? "" : ("Dev build " + buildVersion + " — built " + buildTime), JLabel.CENTER);
+        testBanner.setForeground(java.awt.Color.RED);
+        testBanner.setFont(testBanner.getFont().deriveFont(java.awt.Font.BOLD, 14f));
+        testBanner.setVisible(!isReleaseVersion);
+        add(testBanner, new GridBagConstraints(
+            0, currentGridYIndex, 4, 1, 0, 0, GridBagConstraints.CENTER,
+            GridBagConstraints.HORIZONTAL, insets, 0, 0));
+        currentGridYIndex++;
 
         /* Detected entities captions with collapse buttons */
         JPanel sh3dLabelRow = new JPanel(new BorderLayout(4, 0));
@@ -1138,6 +1197,14 @@ public class Panel extends JPanel implements DialogView {
             GridBagConstraints.HORIZONTAL, insets, 0, 0));
         currentGridYIndex++;
 
+        add(haApiTokenLabel, new GridBagConstraints(
+            0, currentGridYIndex, 1, 1, 0, 0, GridBagConstraints.CENTER,
+            GridBagConstraints.HORIZONTAL, insets, 0, 0));
+        add(haApiTokenTextField, new GridBagConstraints(
+            1, currentGridYIndex, 2, 1, 0, 0, GridBagConstraints.CENTER,
+            GridBagConstraints.HORIZONTAL, insets, 0, 0));
+        currentGridYIndex++;
+
         add(haTokenStatusLabel, new GridBagConstraints(
             0, currentGridYIndex, 1, 1, 0, 0, GridBagConstraints.CENTER,
             GridBagConstraints.HORIZONTAL, insets, 0, 0));
@@ -1181,6 +1248,7 @@ public class Panel extends JPanel implements DialogView {
         }
         if (currentPanel != null)
             currentPanel.close();
+        verifyHaConnectionAsync();
         final JOptionPane optionPane = new JOptionPane(this,
                 JOptionPane.PLAIN_MESSAGE, JOptionPane.OK_CANCEL_OPTION,
                 null, new Object [] {startButton, checkEntitiesButton, closeButton}, startButton);
@@ -1532,6 +1600,34 @@ public class Panel extends JPanel implements DialogView {
         java.awt.Toolkit.getDefaultToolkit().getSystemClipboard().setContents(sel, sel);
     }
 
+    private Entity findEntityByName(String entityId) {
+        for (Entity e : controller.getLightEntities())
+            if (e.getName().equals(entityId)) return e;
+        for (Entity e : controller.getOtherEntities())
+            if (e.getName().equals(entityId)) return e;
+        return null;
+    }
+
+    private void openEntityInHomeAssistant(String entityId) {
+        String haUrl = controller.getHaUrl();
+        if (haUrl == null || haUrl.isEmpty()) {
+            JOptionPane.showMessageDialog(this,
+                "Set the Home Assistant URL first.",
+                resource.getString("HomeAssistantFloorPlan.Panel.error.title"),
+                JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+        try {
+            java.awt.Desktop.getDesktop().browse(new java.net.URI(
+                haUrl + "/history?entity_id=" + java.net.URLEncoder.encode(entityId, "UTF-8")));
+        } catch (Exception ex) {
+            JOptionPane.showMessageDialog(this,
+                "Could not open browser: " + ex.getMessage(),
+                resource.getString("HomeAssistantFloorPlan.Panel.error.title"),
+                JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
     private void collapseOtherDomains(JTree tree, TreePath expandedPath) {
         if (expandedPath.getPathCount() != 2) return; // only act on domain-level nodes
         Object expandedNode = expandedPath.getLastPathComponent();
@@ -1613,6 +1709,33 @@ public class Panel extends JPanel implements DialogView {
         }
     }
 
+    /* Pings the HA API in the background so the status label reflects reality instead of
+     * just "a token is stored" - a revoked/expired token otherwise still shows Connected
+     * until the next fetch fails. */
+    private void verifyHaConnectionAsync() {
+        String token = controller.getHaApiToken();
+        if (token == null || token.isEmpty())
+            return;
+        haTokenStatusLabel.setText("<html><font color='gray'>&#9679; Checking...</font></html>");
+        new Thread(() -> {
+            boolean valid = controller.isHaApiTokenValid();
+            EventQueue.invokeLater(() -> {
+                if (valid)
+                    setTokenStatusConnected();
+                else
+                    setTokenStatusExpired();
+            });
+        }).start();
+    }
+
+    private void setTokenStatusConnected() {
+        haTokenStatusLabel.setText("<html><font color='green'>&#9679; Connected</font></html>");
+    }
+
+    private void setTokenStatusExpired() {
+        haTokenStatusLabel.setText("<html><font color='#CC0000'>&#9679; Login expired - please log in again</font></html>");
+    }
+
     private void triggerFetchEntities(boolean showListAfter) {
         fetchEntitiesButton.setEnabled(false);
         fetchEntitiesButton.setText(resource.getString("HomeAssistantFloorPlan.Panel.fetchEntitiesButton.loading.text"));
@@ -1626,6 +1749,9 @@ public class Panel extends JPanel implements DialogView {
                     haEntityCountLabel.setText(entities.size() + " entities, " + controller.getLastDeviceCount() + " devices");
                     updateLastFetchedLabel();
                     checkEntities();
+                    /* A fetch that actually returned entities is the strongest possible proof
+                     * the token is valid right now - no need to wait for the next dialog open. */
+                    setTokenStatusConnected();
                     if (controller.getLastDeviceFetchWarning() != null)
                         JOptionPane.showMessageDialog(Panel.this,
                             controller.getLastDeviceFetchWarning(),
@@ -1637,6 +1763,11 @@ public class Panel extends JPanel implements DialogView {
             } catch (Exception ex) {
                 EventQueue.invokeLater(() -> {
                     fetchEntitiesButton.setEnabled(true);
+                    /* HTTP 401 specifically means the token was rejected - anything else
+                     * (timeout, DNS, 5xx, ...) isn't necessarily an auth problem, so the
+                     * status is left alone rather than falsely claiming "expired". */
+                    if (ex.getMessage() != null && ex.getMessage().contains("401"))
+                        setTokenStatusExpired();
                     fetchEntitiesButton.setText(resource.getString("HomeAssistantFloorPlan.Panel.fetchEntitiesButton.text"));
                     JOptionPane.showMessageDialog(Panel.this,
                         resource.getString("HomeAssistantFloorPlan.Panel.error.fetchFailed.text") + "\n" + ex.getMessage(),

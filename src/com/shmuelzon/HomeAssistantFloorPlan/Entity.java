@@ -581,8 +581,12 @@ public class Entity implements Comparable<Entity> {
             conditionEntity = lines.get(0)[0];
             yaml = buildOvalYaml(lines);
         } else if (combineIntoOneOval) {
+            /* The Attribute field may itself be an "entity_id|attribute" token (e.g. pointing
+             * at a template helper) to source the primary line's value from a different entity
+             * than this marker's own, while tap/hold actions and the display condition above
+             * still apply to this marker's own entity (conditionEntity stays == name). */
             List<String[]> lines = new ArrayList<>();
-            lines.add(new String[] {name, attribute});
+            lines.add(attribute.contains("|") ? parseEntityTokens(attribute).get(0) : new String[] {name, attribute});
             lines.addAll(parseEntityTokens(additionalEntities));
             yaml = buildOvalYaml(lines);
         } else {
@@ -766,7 +770,7 @@ public class Entity implements Comparable<Entity> {
         displayType = getSavedEnumValue(DisplayType.class, name + "." + SETTING_NAME_DISPLAY_TYPE, defaultDisplayType());
         iconOverride = settings.get(name + "." + SETTING_NAME_ICON_OVERRIDE, "");
         attribute = settings.get(name + "." + SETTING_NAME_ATTRIBUTE, "");
-        additionalEntities = settings.get(name + "." + SETTING_NAME_ADDITIONAL_ENTITIES, "");
+        additionalEntities = settings.get(name + "." + SETTING_NAME_ADDITIONAL_ENTITIES, defaultAdditionalEntities());
         selectedEntities = settings.get(name + "." + SETTING_NAME_SELECTED_ENTITIES, "");
         displayCondition = getSavedEnumValue(DisplayCondition.class, name + "." + SETTING_NAME_DISPLAY_CONDITION, DisplayCondition.ALWAYS);
         tapAction = getSavedEnumValue(Action.class, name + "." + SETTING_NAME_TAP_ACTION, defaultAction());
@@ -806,7 +810,15 @@ public class Entity implements Comparable<Entity> {
     }
 
     private DisplayType defaultDisplayType() {
-        return (name.startsWith("sensor.") || name.startsWith("person.") || name.startsWith("device.")) ? DisplayType.LABEL : DisplayType.ICON;
+        return (name.startsWith("sensor.") || name.startsWith("person.") || name.startsWith("device.") || name.startsWith("climate.")) ? DisplayType.LABEL : DisplayType.ICON;
+    }
+
+    /* Climate entities default to a single pill showing the HVAC mode (state) plus the
+     * current and target temperatures, mirroring the temperature + humidity oval for sensors. */
+    private String defaultAdditionalEntities() {
+        if (name.startsWith("climate."))
+            return name + "|current_temperature," + name + "|temperature";
+        return "";
     }
 
     public int compareTo(Entity other) {
@@ -817,7 +829,6 @@ public class Entity implements Comparable<Entity> {
         String[] actionableEntityPrefixes = {
             "alarm_control_panel.",
             "button.",
-            "climate.",
             "cover.",
             "fan.",
             "humidifier.",

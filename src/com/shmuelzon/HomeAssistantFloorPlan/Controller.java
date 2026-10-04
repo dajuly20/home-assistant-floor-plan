@@ -92,6 +92,7 @@ public class Controller {
     private static final String CONTROLLER_CAMERA_PITCH = "cameraPitch";
     private static final String CONTROLLER_CAMERA_FOV = "cameraFieldOfView";
     private static final String CONTROLLER_CAMERA_LENS = "cameraLens";
+    private static final String CONTROLLER_LAST_RENDER_FINGERPRINT = "lastRenderFingerprint";
 
     private Home home;
     private Settings settings;
@@ -401,6 +402,31 @@ public class Controller {
     public void setHaApiToken(String haApiToken) {
         this.haApiToken = haApiToken;
         settings.set(CONTROLLER_HA_API_TOKEN, haApiToken);
+    }
+
+    /* Cheap liveness/auth check - used to detect a stored token that looks present but was
+     * revoked or expired, instead of only discovering that on the next real fetch. Hits the
+     * exact same endpoint fetchEntitiesFromHomeAssistant() uses (/api/states, not /api/) so
+     * it can never report a different result than the real fetch - e.g. a reverse proxy that
+     * caches the mostly-static /api/ root regardless of the Authorization header would make
+     * a /api/ check lie. no-cache headers guard against that even on /api/states. */
+    public boolean isHaApiTokenValid() {
+        if (haUrl == null || haUrl.isEmpty() || haApiToken == null || haApiToken.isEmpty())
+            return false;
+        try {
+            String apiUrl = haUrl.replaceAll("/+$", "") + "/api/states";
+            HttpURLConnection connection = (HttpURLConnection) new URL(apiUrl).openConnection();
+            connection.setRequestMethod("GET");
+            connection.setRequestProperty("Authorization", "Bearer " + haApiToken);
+            connection.setRequestProperty("Cache-Control", "no-cache, no-store");
+            connection.setRequestProperty("Pragma", "no-cache");
+            connection.setUseCaches(false);
+            connection.setConnectTimeout(4000);
+            connection.setReadTimeout(4000);
+            return connection.getResponseCode() == 200;
+        } catch (IOException e) {
+            return false;
+        }
     }
 
     public List<String> fetchEntitiesFromHomeAssistant() throws IOException {
@@ -760,8 +786,60 @@ public class Controller {
         return home == null || home.getFurniture().isEmpty();
     }
 
+    /* Fingerprints everything that actually affects the rendered 3D images (camera,
+     * resolution/format, rendering times, light mixing mode, and which lights/visibility-
+     * or open-conditions exist and how they're configured). Overlay-only settings (icon,
+     * label, tap actions, position, colors, ...) deliberately do not affect this, since
+     * they only change the generated YAML, not the images themselves. */
+    private String computeRenderFingerprint() {
+        StringBuilder sb = new StringBuilder();
+        sb.append("camera:").append(camera.getX()).append(',').append(camera.getY()).append(',')
+            .append(camera.getZ()).append(',').append(camera.getYaw()).append(',').append(camera.getPitch())
+            .append(',').append(camera.getFieldOfView()).append('\n');
+        sb.append("resolution:").append(renderWidth).append('x').append(renderHeight)
+            .append(',').append(imageFormat).append('\n');
+        sb.append("lightMixingMode:").append(lightMixingMode).append('\n');
+        sb.append("renderDateTimes:").append(renderDateTimes).append('\n');
+
+        List<String> lightFingerprints = new ArrayList<>();
+        for (Entity light : lightEntities)
+            lightFingerprints.add(light.getName() + "|alwaysOn=" + light.getAlwaysOn() + "|rgb=" + light.getIsRgb());
+        Collections.sort(lightFingerprints);
+        sb.append("lights:").append(lightFingerprints).append('\n');
+
+        List<String> conditionFingerprints = new ArrayList<>();
+        for (Entity entity : otherEntities) {
+            if (entity.getDisplayFurnitureCondition() != Entity.DisplayFurnitureCondition.ALWAYS)
+                conditionFingerprints.add(entity.getName() + "|display=" + entity.getDisplayFurnitureCondition()
+                    + "|" + entity.getDisplayFurnitureConditionValue());
+            if (entity.getOpenFurnitureCondition() != Entity.OpenFurnitureCondition.ALWAYS)
+                conditionFingerprints.add(entity.getName() + "|open=" + entity.getOpenFurnitureCondition()
+                    + "|" + entity.getOpenFurnitureConditionValue());
+        }
+        Collections.sort(conditionFingerprints);
+        sb.append("conditions:").append(conditionFingerprints).append('\n');
+
+        try {
+            return Utils.bytesToHex(MessageDigest.getInstance("MD5").digest(sb.toString().getBytes("UTF-8")));
+        } catch (Exception e) {
+            /* Should never happen (MD5/UTF-8 always available) - fall back to forcing a re-render. */
+            return null;
+        }
+    }
+
     public void render() throws IOException, InterruptedException {
         stopRequested = false;
+
+        /* Automatic re-render detection: if nothing that affects the rendered images changed
+         * since the last successful render, honor "use existing renders" as normal (fast,
+         * per-file reuse). Otherwise force a full re-render for this run so stale images can
+         * never be silently reused, regardless of the checkbox. */
+        String currentFingerprint = computeRenderFingerprint();
+        String lastFingerprint = settings.get(CONTROLLER_LAST_RENDER_FINGERPRINT, "");
+        boolean savedUseExistingRenders = useExistingRenders;
+        boolean renderAffectingChange = currentFingerprint == null || !currentFingerprint.equals(lastFingerprint);
+        if (renderAffectingChange)
+            useExistingRenders = false;
         propertyChangeSupport.firePropertyChange(Property.COMPLETED_RENDERS.name(), numberOfCompletedRenders, 0);
         numberOfCompletedRenders = 0;
 
@@ -795,6 +873,9 @@ public class Controller {
             yaml += generateEntitiesYaml();
 
             Files.write(Paths.get(outputDirectoryName + File.separator + "floorplan.yaml"), yaml.getBytes());
+
+            if (currentFingerprint != null)
+                settings.set(CONTROLLER_LAST_RENDER_FINGERPRINT, currentFingerprint);
         } catch (InterruptedIOException e) {
             throw new InterruptedException();
         } catch (ClosedByInterruptException e) {
@@ -802,6 +883,7 @@ public class Controller {
         } catch (IOException e) {
             throw e;
         } finally {
+            useExistingRenders = savedUseExistingRenders;
             restoreEntityConfiguration();
         }
     }

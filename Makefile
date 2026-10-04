@@ -1,5 +1,7 @@
 VERSION=$(shell git describe --always --tags)
 export VERSION
+BUILD_TIME=$(shell date '+%Y-%m-%d %H:%M')
+export BUILD_TIME
 SRC_DIR=src/com/shmuelzon/HomeAssistantFloorPlan
 SRCS=$(wildcard $(SRC_DIR)/*)
 OBJS=$(subst src/,build/,$(SRCS:.java=.class))

@@ -114,8 +114,14 @@ public class EntityOptionsPanel extends JPanel {
         actions.put(ActionType.RESET_TO_DEFAULTS, new ResourceAction(preferences, Panel.class, ActionType.RESET_TO_DEFAULTS.name(), true) {
             @Override
             public void actionPerformed(ActionEvent ev) {
+                int choice = JOptionPane.showConfirmDialog(EntityOptionsPanel.this,
+                    "Reset all options for " + entity.getName() + " to their defaults?\nThis discards every customization made here.",
+                    resource.getString("HomeAssistantFloorPlan.Panel.resetToDefaultsButton.text"),
+                    JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
+                if (choice != JOptionPane.YES_OPTION)
+                    return;
                 entity.resetToDefaults();
-                close();
+                refreshFromEntity();
             }
         });
     }
@@ -663,6 +669,13 @@ public class EntityOptionsPanel extends JPanel {
             layoutDoorOrWindowSpecificComponents(labelAlignment, insets, currentGridYIndex);
         else
             layoutNonLightSpecificComponents(labelAlignment, insets, currentGridYIndex);
+
+        /* Laid out at a high fixed row so it always ends up last regardless of which
+         * branch above ran. Kept out of the JOptionPane's own button row (see
+         * displayView()) so clicking it doesn't auto-close the dialog like Close does. */
+        add(resetToDefaultsButton, new GridBagConstraints(
+            0, 999, 4, 1, 0, 0, GridBagConstraints.LINE_END,
+            GridBagConstraints.NONE, insets, 0, 0));
     }
 
     private void layoutLightSpecificComponents(int labelAlignment, Insets insets, int currentGridYIndex) {
@@ -765,6 +778,38 @@ public class EntityOptionsPanel extends JPanel {
         openFurnitureConditionLabel.setForeground(entity.isOpenFurnitureConditionModified() ? modifiedColor : Color.BLACK);
     }
 
+    /* Re-reads every field from the entity (used after Reset to defaults, which changes
+     * the entity's settings out from under the already-built UI components). */
+    private void refreshFromEntity() {
+        displayTypeComboBox.setSelectedItem(entity.getDisplayType());
+        iconOverrideTextField.setText(entity.getIconOverride());
+        attributeTextField.setText(entity.getAttribute());
+        additionalEntitiesTextField.setText(entity.getAdditionalEntities());
+        selectedEntitiesTextField.setText(entity.getSelectedEntities());
+        displayConditionComboBox.setSelectedItem(entity.getDisplayCondition());
+        tapActionComboBox.setSelectedItem(entity.getTapAction());
+        tapActionValueTextField.setText(entity.getTapActionValue());
+        doubleTapActionComboBox.setSelectedItem(entity.getDoubleTapAction());
+        doubleTapActionValueTextField.setText(entity.getDoubleTapActionValue());
+        holdActionComboBox.setSelectedItem(entity.getHoldAction());
+        holdActionValueTextField.setText(entity.getHoldActionValue());
+        Point2d position = entity.getPosition();
+        positionLeftSpinner.setValue(position.x / 100.0);
+        positionTopSpinner.setValue(position.y / 100.0);
+        opacitySpinner.setValue(entity.getOpacity() / 100.0);
+        scaleSpinner.setValue(entity.getScale() / 100.0);
+        backgroundColorTextField.setText(entity.getBackgrounColor());
+        alwaysOnCheckbox.setSelected(entity.getAlwaysOn());
+        isRgbCheckbox.setSelected(entity.getIsRgb());
+        displayFurnitureConditionComboBox.setSelectedItem(entity.getDisplayFurnitureCondition());
+        displayFurnitureConditionValueTextField.setText(entity.getDisplayFurnitureConditionValue());
+        openFurnitureConditionComboBox.setSelectedItem(entity.getOpenFurnitureCondition());
+        openFurnitureConditionValueTextField.setText(entity.getOpenFurnitureConditionValue());
+
+        showHideComponents();
+        markModified();
+    }
+
     private void showHideComponents() {
         boolean isDeviceGroup = entity.isDeviceGroup();
         boolean isLabel = (Entity.DisplayType)displayTypeComboBox.getSelectedItem() == Entity.DisplayType.LABEL;
@@ -787,9 +832,13 @@ public class EntityOptionsPanel extends JPanel {
     }
 
     public void displayView(Component parentComponent) {
+        /* resetToDefaultsButton is NOT in this options array on purpose: JOptionPane's UI
+         * auto-wires every button placed here to close the dialog on click, which would
+         * close it before the user can see the refreshed fields. It's laid out separately
+         * inside this panel instead (see layoutComponents()). */
         final JOptionPane optionPane = new JOptionPane(this,
                 JOptionPane.PLAIN_MESSAGE, JOptionPane.DEFAULT_OPTION,
-                null, new Object [] {closeButton, resetToDefaultsButton}, closeButton);
+                null, new Object [] {closeButton}, closeButton);
         final JDialog dialog = optionPane.createDialog(SwingUtilities.getRootPane(parentComponent), entity.getName());
         dialog.applyComponentOrientation(parentComponent != null ?
             parentComponent.getComponentOrientation() : ComponentOrientation.getOrientation(Locale.getDefault()));
