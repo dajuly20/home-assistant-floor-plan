@@ -58,6 +58,8 @@ public class Entity implements Comparable<Entity> {
     private static final String SETTING_NAME_OPACITY = "opacity";
     private static final String SETTING_NAME_SCALE = "scale";
     private static final String SETTING_NAME_BACKGROUND_COLOR = "backgroundColor";
+    private static final String SETTING_NAME_ACTIVE_COLOR = "activeColor";
+    private static final String SETTING_NAME_ACTIVE_COLOR_DEVICE_CLASS = "activeColorDeviceClass";
     private static final String SETTING_NAME_DISPLAY_FURNITURE_CONDITION = "displayFurnitureCondition";
     private static final String SETTING_NAME_DISPLAY_FURNITURE_CONDITION_VALUE = "displayFurnitureConditionValue";
     private static final String SETTING_NAME_OPEN_FURNITURE_CONDITION = "openFurnitureCondition";
@@ -71,6 +73,8 @@ public class Entity implements Comparable<Entity> {
     private int opacity;
     private int scale;
     private String backgroundColor;
+    private String activeColor;
+    private String activeColorDeviceClass;
     private DisplayType displayType;
     private String iconOverride;
     private String attribute;
@@ -458,6 +462,32 @@ public class Entity implements Comparable<Entity> {
         return settings.get(name + "." + SETTING_NAME_BACKGROUND_COLOR) != null;
     }
 
+    public String getActiveColor() {
+        return activeColor;
+    }
+
+    public void setActiveColor(String activeColor) {
+        this.activeColor = activeColor;
+        settings.set(name + "." + SETTING_NAME_ACTIVE_COLOR, activeColor.isEmpty() ? null : activeColor);
+    }
+
+    public boolean isActiveColorModified() {
+        return settings.get(name + "." + SETTING_NAME_ACTIVE_COLOR) != null;
+    }
+
+    public String getActiveColorDeviceClass() {
+        return activeColorDeviceClass;
+    }
+
+    public void setActiveColorDeviceClass(String activeColorDeviceClass) {
+        this.activeColorDeviceClass = activeColorDeviceClass;
+        settings.set(name + "." + SETTING_NAME_ACTIVE_COLOR_DEVICE_CLASS, activeColorDeviceClass.isEmpty() ? null : activeColorDeviceClass);
+    }
+
+    public boolean isActiveColorDeviceClassModified() {
+        return settings.get(name + "." + SETTING_NAME_ACTIVE_COLOR_DEVICE_CLASS) != null;
+    }
+
     public void resetToDefaults() {
         boolean oldAlwaysOn = alwaysOn;
         boolean oldIsRgb = isRgb;
@@ -483,6 +513,8 @@ public class Entity implements Comparable<Entity> {
         settings.set(name + "." + SETTING_NAME_OPACITY, null);
         settings.set(name + "." + SETTING_NAME_SCALE, null);
         settings.set(name + "." + SETTING_NAME_BACKGROUND_COLOR, null);
+        settings.set(name + "." + SETTING_NAME_ACTIVE_COLOR, null);
+        settings.set(name + "." + SETTING_NAME_ACTIVE_COLOR_DEVICE_CLASS, null);
         settings.set(name + "." + SETTING_NAME_DISPLAY_FURNITURE_CONDITION, null);
         settings.set(name + "." + SETTING_NAME_DISPLAY_FURNITURE_CONDITION_VALUE, null);
         settings.set(name + "." + SETTING_NAME_OPEN_FURNITURE_CONDITION, null);
@@ -648,6 +680,22 @@ public class Entity implements Comparable<Entity> {
     }
 
     private String buildElementYaml(String elementType, String entityId, String elementTitle, String extraYaml, double top, double left) {
+        /* "Active color" lets a marker override the icon color HA picks when the entity is
+         * active/on, via CSS custom properties that HA's own icon color computation reads.
+         * Only meaningful for state-icon - never set it for lights, since it would override
+         * their real RGB color. Both a device_class-specific and the domain-generic variable
+         * are emitted (when a device class is given) so it applies regardless of whether HA's
+         * color lookup for this entity resolves through the specific or the generic path. */
+        String activeColorStyleYaml = "";
+        if (elementType.equals("state-icon") && !activeColor.isEmpty()) {
+            String domain = name.contains(".") ? name.substring(0, name.indexOf('.')) : name;
+            if (!activeColorDeviceClass.isEmpty())
+                activeColorStyleYaml += String.format(
+                    "      --state-%s-%s-on-color: \"%s\"\n", domain, activeColorDeviceClass, activeColor);
+            activeColorStyleYaml += String.format(
+                "      --state-%s-active-color: \"%s\"\n", domain, activeColor);
+        }
+
         return String.format(Locale.US,
             "  - type: %s\n" +
             "    entity: %s\n" +
@@ -661,6 +709,7 @@ public class Entity implements Comparable<Entity> {
             "      background-color: %s\n" +
             "      opacity: %d%%\n" +
             "      transform: translate(-50%%, -50%%) scale(%d%%)\n" +
+            "%s" +
             "    tap_action:\n" +
             "      action: %s\n" +
             "    double_tap_action:\n" +
@@ -668,6 +717,7 @@ public class Entity implements Comparable<Entity> {
             "    hold_action:\n" +
             "      action: %s\n",
             elementType, entityId, elementTitle, extraYaml, top, left, backgroundColor, opacity, scale,
+            activeColorStyleYaml,
             actionYaml(tapAction, tapActionValue), actionYaml(doubleTapAction, doubleTapActionValue), actionYaml(holdAction, holdActionValue));
     }
 
@@ -675,8 +725,14 @@ public class Entity implements Comparable<Entity> {
      * background pill (with extra bottom padding to cover the stacked lines), the rest sit
      * transparently below it, one value per line. lines entries are [entityId, attribute]. */
     private String buildOvalYaml(List<String[]> lines) {
+        /* The extra lines are offset vertically by a fixed % of the render's height
+         * (ADDITIONAL_ENTITY_LINE_SPACING_PERCENT), which scales with render resolution,
+         * while this padding scales with the (usually small) dashboard font size via em -
+         * the two don't scale together, so on a high-resolution render a modest em value
+         * leaves the pill short of the last line(s). Padding generously to cover 2-3 stacked
+         * lines at typical resolutions; fine-tune scale/position per marker if still short. */
         int extraLines = lines.size() - 1;
-        double pillBottomPaddingEm = 0.15 + extraLines * 1.5;
+        double pillBottomPaddingEm = 0.3 + extraLines * 4.0;
 
         StringBuilder result = new StringBuilder();
         for (int i = 0; i < lines.size(); i++) {
@@ -769,7 +825,7 @@ public class Entity implements Comparable<Entity> {
         position = loadPosition();
         displayType = getSavedEnumValue(DisplayType.class, name + "." + SETTING_NAME_DISPLAY_TYPE, defaultDisplayType());
         iconOverride = settings.get(name + "." + SETTING_NAME_ICON_OVERRIDE, "");
-        attribute = settings.get(name + "." + SETTING_NAME_ATTRIBUTE, "");
+        attribute = settings.get(name + "." + SETTING_NAME_ATTRIBUTE, defaultAttribute());
         additionalEntities = settings.get(name + "." + SETTING_NAME_ADDITIONAL_ENTITIES, defaultAdditionalEntities());
         selectedEntities = settings.get(name + "." + SETTING_NAME_SELECTED_ENTITIES, "");
         displayCondition = getSavedEnumValue(DisplayCondition.class, name + "." + SETTING_NAME_DISPLAY_CONDITION, DisplayCondition.ALWAYS);
@@ -796,6 +852,8 @@ public class Entity implements Comparable<Entity> {
         opacity = settings.getInteger(name + "." + SETTING_NAME_OPACITY, 100);
         scale = settings.getInteger(name + "." + SETTING_NAME_SCALE, 100);
         backgroundColor = settings.get(name + "." + SETTING_NAME_BACKGROUND_COLOR, "rgba(255, 255, 255, 0.3)");
+        activeColor = settings.get(name + "." + SETTING_NAME_ACTIVE_COLOR, "");
+        activeColorDeviceClass = settings.get(name + "." + SETTING_NAME_ACTIVE_COLOR_DEVICE_CLASS, "");
         alwaysOn = settings.getBoolean(name + "." + SETTING_NAME_ALWAYS_ON, false);
         isRgb = settings.getBoolean(name + "." + SETTING_NAME_IS_RGB, false);
         displayFurnitureCondition = getSavedEnumValue(DisplayFurnitureCondition.class, name + "." + SETTING_NAME_DISPLAY_FURNITURE_CONDITION, DisplayFurnitureCondition.ALWAYS);
@@ -810,7 +868,19 @@ public class Entity implements Comparable<Entity> {
     }
 
     private DisplayType defaultDisplayType() {
-        return (name.startsWith("sensor.") || name.startsWith("person.") || name.startsWith("device.") || name.startsWith("climate.")) ? DisplayType.LABEL : DisplayType.ICON;
+        return (name.startsWith("sensor.") || name.startsWith("person.") || name.startsWith("device.")
+            || name.startsWith("climate.") || name.startsWith("calendar.")) ? DisplayType.LABEL : DisplayType.ICON;
+    }
+
+    /* Calendar entities have no useful raw state for the floor plan (just on/off, meaning
+     * "an event is happening right now") - the "message" attribute (the current/next event's
+     * title) is the actually useful thing to show. Clicking still opens HA's native more-info
+     * dialog, which renders a full month calendar for the entity - that's the only place a
+     * real calendar view is possible, since picture-elements can't embed one directly. */
+    private String defaultAttribute() {
+        if (name.startsWith("calendar."))
+            return "message";
+        return "";
     }
 
     /* Climate entities default to a single pill showing the HVAC mode (state) plus the

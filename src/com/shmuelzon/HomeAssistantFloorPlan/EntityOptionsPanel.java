@@ -77,6 +77,10 @@ public class EntityOptionsPanel extends JPanel {
     private JSpinner scaleSpinner;
     private JLabel backgroundColorLabel;
     private JTextField backgroundColorTextField;
+    private JLabel activeColorLabel;
+    private JTextField activeColorTextField;
+    private JLabel activeColorDeviceClassLabel;
+    private JTextField activeColorDeviceClassTextField;
     private JLabel alwaysOnLabel;
     private JCheckBox alwaysOnCheckbox;
     private JLabel isRgbLabel;
@@ -407,6 +411,32 @@ public class EntityOptionsPanel extends JPanel {
             }
         });
 
+        activeColorLabel = new JLabel();
+        activeColorLabel.setText(resource.getString("HomeAssistantFloorPlan.Panel.activeColorLabel.text"));
+        activeColorTextField = new JTextField(20);
+        activeColorTextField.setText(entity.getActiveColor());
+        activeColorTextField.setToolTipText("Icon color when the entity is active/on, e.g. #1e88e5. Only applies to Icon display type - never set this for lights, it would override their real color.");
+        activeColorTextField.getDocument().addDocumentListener(new SimpleDocumentListener() {
+            @Override
+            public void executeUpdate(DocumentEvent e) {
+                entity.setActiveColor(activeColorTextField.getText());
+                markModified();
+            }
+        });
+
+        activeColorDeviceClassLabel = new JLabel();
+        activeColorDeviceClassLabel.setText(resource.getString("HomeAssistantFloorPlan.Panel.activeColorDeviceClassLabel.text"));
+        activeColorDeviceClassTextField = new JTextField(20);
+        activeColorDeviceClassTextField.setText(entity.getActiveColorDeviceClass());
+        activeColorDeviceClassTextField.setToolTipText("Optional: the entity's device_class (e.g. door), for a more specific color override in addition to the generic one.");
+        activeColorDeviceClassTextField.getDocument().addDocumentListener(new SimpleDocumentListener() {
+            @Override
+            public void executeUpdate(DocumentEvent e) {
+                entity.setActiveColorDeviceClass(activeColorDeviceClassTextField.getText());
+                markModified();
+            }
+        });
+
         alwaysOnLabel = new JLabel();
         alwaysOnLabel.setText(resource.getString("HomeAssistantFloorPlan.Panel.alwaysOnLabel.text"));
         alwaysOnCheckbox = new JCheckBox();
@@ -663,6 +693,25 @@ public class EntityOptionsPanel extends JPanel {
             GridBagConstraints.HORIZONTAL, insets, 0, 0));
         currentGridYIndex++;
 
+        /* Active color (icon display type only - see showHideComponents()) */
+        add(activeColorLabel, new GridBagConstraints(
+            0, currentGridYIndex, 1, 1, 0, 0, GridBagConstraints.CENTER,
+            GridBagConstraints.HORIZONTAL, insets, 0, 0));
+        activeColorLabel.setHorizontalAlignment(labelAlignment);
+        add(activeColorTextField, new GridBagConstraints(
+            1, currentGridYIndex, 4, 1, 0, 0, GridBagConstraints.LINE_START,
+            GridBagConstraints.HORIZONTAL, insets, 0, 0));
+        currentGridYIndex++;
+
+        add(activeColorDeviceClassLabel, new GridBagConstraints(
+            0, currentGridYIndex, 1, 1, 0, 0, GridBagConstraints.CENTER,
+            GridBagConstraints.HORIZONTAL, insets, 0, 0));
+        activeColorDeviceClassLabel.setHorizontalAlignment(labelAlignment);
+        add(activeColorDeviceClassTextField, new GridBagConstraints(
+            1, currentGridYIndex, 4, 1, 0, 0, GridBagConstraints.LINE_START,
+            GridBagConstraints.HORIZONTAL, insets, 0, 0));
+        currentGridYIndex++;
+
         if (entity.getIsLight())
             layoutLightSpecificComponents(labelAlignment, insets, currentGridYIndex);
         else if (entity.getIsDoorOrWindow())
@@ -774,47 +823,40 @@ public class EntityOptionsPanel extends JPanel {
         opacityLabel.setForeground(entity.isOpacityModified() ? modifiedColor : Color.BLACK);
         scaleLabel.setForeground(entity.isScaleModified() ? modifiedColor : Color.BLACK);
         backgroundColorLabel.setForeground(entity.isBackgroundColorModified() ? modifiedColor : Color.BLACK);
+        activeColorLabel.setForeground(entity.isActiveColorModified() ? modifiedColor : Color.BLACK);
+        activeColorDeviceClassLabel.setForeground(entity.isActiveColorDeviceClassModified() ? modifiedColor : Color.BLACK);
         displayFurnitureConditionLabel.setForeground(entity.isDisplayFurnitureConditionModified() ? modifiedColor : Color.BLACK);
         openFurnitureConditionLabel.setForeground(entity.isOpenFurnitureConditionModified() ? modifiedColor : Color.BLACK);
     }
 
-    /* Re-reads every field from the entity (used after Reset to defaults, which changes
-     * the entity's settings out from under the already-built UI components). */
+    /* Rebuilds every field from the entity (used after Reset to defaults, which changes
+     * the entity's settings out from under the already-built UI components). Rebuilding
+     * from scratch - rather than programmatically updating each field in place - avoids a
+     * subtle trap: setSelectedItem()/setText() on a live component fires the same change
+     * listeners a real user edit would, and those listeners call entity.setXxx(...), which
+     * writes straight back into settings - turning a reset into "every field immediately
+     * re-marked as modified". A fresh set of components has no listeners to misfire. */
     private void refreshFromEntity() {
-        displayTypeComboBox.setSelectedItem(entity.getDisplayType());
-        iconOverrideTextField.setText(entity.getIconOverride());
-        attributeTextField.setText(entity.getAttribute());
-        additionalEntitiesTextField.setText(entity.getAdditionalEntities());
-        selectedEntitiesTextField.setText(entity.getSelectedEntities());
-        displayConditionComboBox.setSelectedItem(entity.getDisplayCondition());
-        tapActionComboBox.setSelectedItem(entity.getTapAction());
-        tapActionValueTextField.setText(entity.getTapActionValue());
-        doubleTapActionComboBox.setSelectedItem(entity.getDoubleTapAction());
-        doubleTapActionValueTextField.setText(entity.getDoubleTapActionValue());
-        holdActionComboBox.setSelectedItem(entity.getHoldAction());
-        holdActionValueTextField.setText(entity.getHoldActionValue());
-        Point2d position = entity.getPosition();
-        positionLeftSpinner.setValue(position.x / 100.0);
-        positionTopSpinner.setValue(position.y / 100.0);
-        opacitySpinner.setValue(entity.getOpacity() / 100.0);
-        scaleSpinner.setValue(entity.getScale() / 100.0);
-        backgroundColorTextField.setText(entity.getBackgrounColor());
-        alwaysOnCheckbox.setSelected(entity.getAlwaysOn());
-        isRgbCheckbox.setSelected(entity.getIsRgb());
-        displayFurnitureConditionComboBox.setSelectedItem(entity.getDisplayFurnitureCondition());
-        displayFurnitureConditionValueTextField.setText(entity.getDisplayFurnitureConditionValue());
-        openFurnitureConditionComboBox.setSelectedItem(entity.getOpenFurnitureCondition());
-        openFurnitureConditionValueTextField.setText(entity.getOpenFurnitureConditionValue());
-
-        showHideComponents();
-        markModified();
+        removeAll();
+        createComponents();
+        layoutComponents();
+        revalidate();
+        repaint();
+        Window window = SwingUtilities.getWindowAncestor(this);
+        if (window != null)
+            window.pack();
     }
 
     private void showHideComponents() {
         boolean isDeviceGroup = entity.isDeviceGroup();
         boolean isLabel = (Entity.DisplayType)displayTypeComboBox.getSelectedItem() == Entity.DisplayType.LABEL;
-        iconOverrideLabel.setVisible(!isDeviceGroup && (Entity.DisplayType)displayTypeComboBox.getSelectedItem() == Entity.DisplayType.ICON);
-        iconOverrideTextField.setVisible(!isDeviceGroup && (Entity.DisplayType)displayTypeComboBox.getSelectedItem() == Entity.DisplayType.ICON);
+        boolean isIcon = !isDeviceGroup && (Entity.DisplayType)displayTypeComboBox.getSelectedItem() == Entity.DisplayType.ICON;
+        iconOverrideLabel.setVisible(isIcon);
+        iconOverrideTextField.setVisible(isIcon);
+        activeColorLabel.setVisible(isIcon);
+        activeColorTextField.setVisible(isIcon);
+        activeColorDeviceClassLabel.setVisible(isIcon);
+        activeColorDeviceClassTextField.setVisible(isIcon);
         attributeLabel.setVisible(!isDeviceGroup && isLabel);
         attributeTextField.setVisible(!isDeviceGroup && isLabel);
         additionalEntitiesLabel.setVisible(!isDeviceGroup && isLabel);

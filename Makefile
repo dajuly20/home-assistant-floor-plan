@@ -51,7 +51,14 @@ $(J3D_VECMATH_JAR):
 build/%.class: src/%.java $(JAVA_DEPENDENCIES)
 	$(call exec,JAVA,$@,$(DOCKER_CMD) javac -classpath "dl/*:src" -target 1.8 -source 1.8 -Xlint:-options -d build $<)
 
-build/%.properties: src/%.properties
+.PHONY: FORCE
+FORCE:
+
+# FORCE as an extra prerequisite makes this rule always re-run: VERSION/BUILD_TIME come
+# from `git describe`/`date`, not from a file, so make has no other way to notice they
+# changed between runs and would otherwise keep stale version/buildTime values from a
+# previous build in build/ (and thus silently in the next .sh3p) across a plain `make test`.
+build/%.properties: src/%.properties FORCE
 	$(Q)mkdir -p $(dir $@)
 	$(call exec,GEN,$@,envsubst < $< > $@)
 
@@ -67,6 +74,7 @@ distclean: clean
 	$(Q)rm -rf dl
 
 install: $(PLUGIN)
+	$(Q)rm -f ~/.eteks/sweethome3d/plugins/HomeAssistantFloorPlanPlugin-*.sh3p
 	$(call exec,INSTALL,$(PLUGIN),install -D $(PLUGIN) -t ~/.eteks/sweethome3d/plugins/)
 
 uninstall:

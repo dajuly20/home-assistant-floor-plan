@@ -192,6 +192,22 @@ Binary sensors (motion detectors, door contacts, presence sensors, etc.) are ful
 
 **Icon Override** — Use a specific MDI icon, e.g. `mdi:motion-sensor`, `mdi:door-open`, `mdi:smoke-detector`
 
+**Active Color** (Icon display type only) — Override the icon's color when the entity is active/on, e.g. `#1e88e5`. HA computes a `state-icon`'s color from CSS custom properties; this field emits them in the element's `style:` block:
+
+```yaml
+--state-<domain>-active-color: "<color>"
+```
+
+If **Active color device class** is also set (e.g. `door`), a more specific variable is emitted in addition:
+
+```yaml
+--state-<domain>-<device_class>-on-color: "<color>"
+```
+
+Example: a door contact sensor with Icon Override `mdi:snowflake-alert`, Active Color `#1e88e5`, Display Condition `When On`, and Active color device class `door` shows a blue snowflake icon only while the door is open.
+
+> Never set Active Color on a light — it would override the light's real RGB color.
+
 ### Entity Options Screenshot
 
 <img src="doc/entityOptionsFurniture.png" alt="Binary sensor and furniture entity options panel" />
@@ -400,6 +416,17 @@ A climate entity with default settings generates one pill out of three stacked `
 Use the **Attribute** / **Additional entities** fields in the entity options panel to show fewer or different values (e.g. drop the target temperature and keep only mode + current temperature), or switch Display Type back to **Icon**.
 
 > Climate markers placed before this default existed keep their previously saved settings (Icon + Toggle). Click **Reset to defaults** in the entity options panel to pick up the new combined-oval + More Info behavior.
+
+## Calendar Entities
+
+`calendar.xxx` entities default to a Label showing the **message** attribute (the current or
+next event's title) — a calendar entity's raw state is just `on`/`off` (whether an event is
+happening right now), which isn't useful on its own.
+
+Tap action defaults to **More Info**, which opens Home Assistant's native calendar dialog — a
+full month view with all events. That's the only place a real calendar can be shown; a
+`picture-elements` overlay can only ever display one short text value, never an actual
+calendar grid.
 
 ## Person Entities
 

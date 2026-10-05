@@ -827,6 +827,16 @@ public class Controller {
         }
     }
 
+    /* Read-only check the UI can call before rendering starts, to tell the user whether this
+     * run will reuse existing renders or force a full re-render, and why. Mirrors the same
+     * comparison render() makes internally - see computeRenderFingerprint() for exactly what
+     * counts as "render-affecting". */
+    public boolean hasRenderAffectingChanges() {
+        String currentFingerprint = computeRenderFingerprint();
+        String lastFingerprint = settings.get(CONTROLLER_LAST_RENDER_FINGERPRINT, "");
+        return currentFingerprint == null || !currentFingerprint.equals(lastFingerprint);
+    }
+
     public void render() throws IOException, InterruptedException {
         stopRequested = false;
 
@@ -1030,6 +1040,7 @@ public class Controller {
             "assist_satellite.",
             "binary_sensor.",
             "button.",
+            "calendar.",
             "camera.",
             "climate.",
             "cover.",

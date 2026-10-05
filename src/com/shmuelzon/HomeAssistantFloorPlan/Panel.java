@@ -1803,6 +1803,16 @@ public class Panel extends JPanel implements DialogView {
         previewLabel.setPreferredSize(new java.awt.Dimension(480, 270));
         previewLabel.setBorder(LineBorder.createGrayLineBorder());
 
+        /* Makes the automatic re-render detection visible: otherwise a run that silently
+         * reuses existing images (because nothing render-affecting changed) looks identical
+         * to one that doesn't, from the user's point of view. */
+        JLabel rerenderStatusLabel = new JLabel(
+            controller.hasRenderAffectingChanges()
+                ? "Re-rendering images (camera, lights, resolution, or visibility conditions changed)"
+                : "Reusing existing renders (nothing render-affecting changed since last run)",
+            JLabel.CENTER);
+        rerenderStatusLabel.setFont(rerenderStatusLabel.getFont().deriveFont(java.awt.Font.ITALIC));
+
         JProgressBar winProgress = new JProgressBar() {
             @Override
             public String getString() {
@@ -1853,6 +1863,7 @@ public class Panel extends JPanel implements DialogView {
         south.add(stopButton, BorderLayout.EAST);
 
         win.getContentPane().setLayout(new BorderLayout(0, 4));
+        win.getContentPane().add(rerenderStatusLabel, BorderLayout.NORTH);
         win.getContentPane().add(previewLabel, BorderLayout.CENTER);
         win.getContentPane().add(south, BorderLayout.SOUTH);
         win.pack();
