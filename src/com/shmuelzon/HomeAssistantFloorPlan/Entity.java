@@ -869,7 +869,7 @@ public class Entity implements Comparable<Entity> {
 
     private DisplayType defaultDisplayType() {
         return (name.startsWith("sensor.") || name.startsWith("person.") || name.startsWith("device.")
-            || name.startsWith("climate.") || name.startsWith("calendar.")) ? DisplayType.LABEL : DisplayType.ICON;
+            || name.startsWith("climate.") || name.startsWith("calendar.") || name.startsWith("todo.")) ? DisplayType.LABEL : DisplayType.ICON;
     }
 
     /* Calendar entities have no useful raw state for the floor plan (just on/off, meaning

@@ -428,6 +428,13 @@ full month view with all events. That's the only place a real calendar can be sh
 `picture-elements` overlay can only ever display one short text value, never an actual
 calendar grid.
 
+## To-do List Entities
+
+`todo.xxx` entities default to a Label too — unlike calendars, a to-do list's raw **state**
+is already the useful value (the number of open items), so no attribute override is needed.
+
+Tap action defaults to **More Info**, which opens the full list in Home Assistant.
+
 ## Person Entities
 
 `person.xxx` entities are supported as floor plan overlays — useful for showing who is home and roughly where they are.
