@@ -322,9 +322,9 @@ public class Panel extends JPanel implements DialogView {
                     optionsItem.addActionListener(e -> openEntityOptionsPanel(entityNode.entity));
                     menu.add(renameItem);
 
-                    java.util.List<String> haIds = controller.getCachedHaEntityIds();
+                    java.util.List<String> haIds = controller.getHaApiClient().getCachedHaEntityIds();
                     if (!haIds.isEmpty() && !haIds.contains(entityNode.entity.getName())) {
-                        java.util.List<String> suggestions = controller.findSimilarEntities(entityNode.entity.getName(), 3);
+                        java.util.List<String> suggestions = controller.getHaApiClient().findSimilarEntities(entityNode.entity.getName(), 3);
                         if (!suggestions.isEmpty()) {
                             JMenu suggestMenu = new JMenu("Did you mean?");
                             for (String suggestion : suggestions) {
@@ -381,7 +381,7 @@ public class Panel extends JPanel implements DialogView {
                 if (leaf && value instanceof DefaultMutableTreeNode) {
                     Object userObj = ((DefaultMutableTreeNode) value).getUserObject();
                     if (userObj instanceof EntityNode) {
-                        java.util.List<String> haIds = controller.getCachedHaEntityIds();
+                        java.util.List<String> haIds = controller.getHaApiClient().getCachedHaEntityIds();
                         if (!haIds.isEmpty()) {
                             String entityName = ((EntityNode) userObj).entity.getName();
                             setForeground(haIds.contains(entityName)
@@ -503,7 +503,7 @@ public class Panel extends JPanel implements DialogView {
         }
 
         // Populate right tree immediately if cached entities exist
-        if (!controller.getCachedHaEntityIds().isEmpty())
+        if (!controller.getHaApiClient().getCachedHaEntityIds().isEmpty())
             checkEntities();
 
         cameraLabel = new JLabel("Camera:");
@@ -744,7 +744,7 @@ public class Panel extends JPanel implements DialogView {
         haUrlLabel.setText(resource.getString("HomeAssistantFloorPlan.Panel.haUrlLabel.text"));
         haUrlProtocolComboBox = new JComboBox<>(new String[]{"https://", "http://"});
         haUrlProtocolComboBox.setPrototypeDisplayValue("https://");
-        String savedUrl = controller.getHaUrl();
+        String savedUrl = controller.getHaApiClient().getHaUrl();
         String savedProtocol = savedUrl.startsWith("http://") ? "http://" : "https://";
         String savedHost = savedUrl.replaceFirst("^https?://", "");
         haUrlProtocolComboBox.setSelectedItem(savedProtocol);
@@ -753,22 +753,22 @@ public class Panel extends JPanel implements DialogView {
         SimpleDocumentListener haUrlListener = new SimpleDocumentListener() {
             @Override
             public void executeUpdate(DocumentEvent e) {
-                controller.setHaUrl((String)haUrlProtocolComboBox.getSelectedItem() + haUrlTextField.getText());
+                controller.getHaApiClient().setHaUrl((String)haUrlProtocolComboBox.getSelectedItem() + haUrlTextField.getText());
             }
         };
         haUrlTextField.getDocument().addDocumentListener(haUrlListener);
         haUrlProtocolComboBox.addActionListener(e ->
-            controller.setHaUrl((String)haUrlProtocolComboBox.getSelectedItem() + haUrlTextField.getText()));
+            controller.getHaApiClient().setHaUrl((String)haUrlProtocolComboBox.getSelectedItem() + haUrlTextField.getText()));
 
         haApiTokenLabel = new JLabel();
         haApiTokenLabel.setText(resource.getString("HomeAssistantFloorPlan.Panel.haApiTokenLabel.text"));
         haApiTokenTextField = new JPasswordField(20);
-        haApiTokenTextField.setText(controller.getHaApiToken());
+        haApiTokenTextField.setText(controller.getHaApiClient().getHaApiToken());
         haApiTokenTextField.setToolTipText("Paste a Home Assistant Long-Lived Access Token here instead of using Login to HA");
         haApiTokenTextField.getDocument().addDocumentListener(new SimpleDocumentListener() {
             @Override
             public void executeUpdate(DocumentEvent e) {
-                controller.setHaApiToken(new String(haApiTokenTextField.getPassword()).trim());
+                controller.getHaApiClient().setHaApiToken(new String(haApiTokenTextField.getPassword()).trim());
                 updateTokenStatusLabel();
             }
         });
@@ -781,7 +781,7 @@ public class Panel extends JPanel implements DialogView {
                 haLoginButton.setEnabled(false);
                 haLoginButton.setText(resource.getString("HomeAssistantFloorPlan.Panel.haLoginButton.waiting.text"));
                 try {
-                    controller.startOAuthFlow(new Controller.OAuthCallback() {
+                    controller.getHaApiClient().startOAuthFlow(new HaApiClient.OAuthCallback() {
                         public void onSuccess(String accessToken) {
                             EventQueue.invokeLater(() -> {
                                 haLoginButton.setEnabled(true);
@@ -830,9 +830,9 @@ public class Panel extends JPanel implements DialogView {
         fetchEntitiesButton.addActionListener(e -> triggerFetchEntities(true));
 
         showEntitiesButton = new JButton("Select entities");
-        java.util.List<String> cached = controller.getCachedHaEntityIds();
+        java.util.List<String> cached = controller.getHaApiClient().getCachedHaEntityIds();
         showEntitiesButton.setEnabled(!cached.isEmpty());
-        showEntitiesButton.addActionListener(e -> showEntitiesList(controller.getCachedHaEntityIds()));
+        showEntitiesButton.addActionListener(e -> showEntitiesList(controller.getHaApiClient().getCachedHaEntityIds()));
 
         haEntityCountLabel = new JLabel(cached.isEmpty() ? "" : cached.size() + " entities");
         haEntityCountLabel.setForeground(java.awt.Color.GRAY);
@@ -1360,7 +1360,7 @@ public class Panel extends JPanel implements DialogView {
     }
 
     private void checkEntities() {
-        List<String> haIds = controller.getHaSelectedEntityIds();
+        List<String> haIds = controller.getHaApiClient().getHaSelectedEntityIds(controller.getLightEntities(), controller.getOtherEntities());
         java.util.Set<String> sh3dIds = new java.util.HashSet<>();
         for (Entity e : controller.getLightEntities()) sh3dIds.add(e.getName());
         for (Entity e : controller.getOtherEntities()) sh3dIds.add(e.getName());
@@ -1609,7 +1609,7 @@ public class Panel extends JPanel implements DialogView {
     }
 
     private void openEntityInHomeAssistant(String entityId) {
-        String haUrl = controller.getHaUrl();
+        String haUrl = controller.getHaApiClient().getHaUrl();
         if (haUrl == null || haUrl.isEmpty()) {
             JOptionPane.showMessageDialog(this,
                 "Set the Home Assistant URL first.",
@@ -1690,7 +1690,7 @@ public class Panel extends JPanel implements DialogView {
     }
 
     private void updateLastFetchedLabel() {
-        long t = controller.getHaEntityCacheTime();
+        long t = controller.getHaApiClient().getHaEntityCacheTime();
         if (t == 0) {
             haLastFetchedLabel.setText("");
         } else {
@@ -1701,7 +1701,7 @@ public class Panel extends JPanel implements DialogView {
     }
 
     private void updateTokenStatusLabel() {
-        String token = controller.getHaApiToken();
+        String token = controller.getHaApiClient().getHaApiToken();
         if (token != null && !token.isEmpty()) {
             haTokenStatusLabel.setText("<html><font color='green'>&#9679; Connected</font></html>");
         } else {
@@ -1713,12 +1713,12 @@ public class Panel extends JPanel implements DialogView {
      * just "a token is stored" - a revoked/expired token otherwise still shows Connected
      * until the next fetch fails. */
     private void verifyHaConnectionAsync() {
-        String token = controller.getHaApiToken();
+        String token = controller.getHaApiClient().getHaApiToken();
         if (token == null || token.isEmpty())
             return;
         haTokenStatusLabel.setText("<html><font color='gray'>&#9679; Checking...</font></html>");
         new Thread(() -> {
-            boolean valid = controller.isHaApiTokenValid();
+            boolean valid = controller.getHaApiClient().isHaApiTokenValid();
             EventQueue.invokeLater(() -> {
                 if (valid)
                     setTokenStatusConnected();
@@ -1741,20 +1741,20 @@ public class Panel extends JPanel implements DialogView {
         fetchEntitiesButton.setText(resource.getString("HomeAssistantFloorPlan.Panel.fetchEntitiesButton.loading.text"));
         new Thread(() -> {
             try {
-                java.util.List<String> entities = controller.fetchEntitiesFromHomeAssistant();
+                java.util.List<String> entities = controller.getHaApiClient().fetchEntitiesFromHomeAssistant();
                 EventQueue.invokeLater(() -> {
                     fetchEntitiesButton.setEnabled(true);
                     fetchEntitiesButton.setText(resource.getString("HomeAssistantFloorPlan.Panel.fetchEntitiesButton.text"));
                     showEntitiesButton.setEnabled(true);
-                    haEntityCountLabel.setText(entities.size() + " entities, " + controller.getLastDeviceCount() + " devices");
+                    haEntityCountLabel.setText(entities.size() + " entities, " + controller.getHaApiClient().getLastDeviceCount() + " devices");
                     updateLastFetchedLabel();
                     checkEntities();
                     /* A fetch that actually returned entities is the strongest possible proof
                      * the token is valid right now - no need to wait for the next dialog open. */
                     setTokenStatusConnected();
-                    if (controller.getLastDeviceFetchWarning() != null)
+                    if (controller.getHaApiClient().getLastDeviceFetchWarning() != null)
                         JOptionPane.showMessageDialog(Panel.this,
-                            controller.getLastDeviceFetchWarning(),
+                            controller.getHaApiClient().getLastDeviceFetchWarning(),
                             resource.getString("HomeAssistantFloorPlan.Panel.error.title"),
                             JOptionPane.WARNING_MESSAGE);
                     if (showListAfter)

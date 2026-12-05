@@ -783,7 +783,7 @@ public class EntityOptionsPanel extends JPanel {
         new SwingWorker<List<String>, Void>() {
             @Override
             protected List<String> doInBackground() throws Exception {
-                return controller.resolveDeviceEntityIds(deviceReference);
+                return controller.getHaApiClient().resolveDeviceEntityIds(deviceReference);
             }
             @Override
             protected void done() {
