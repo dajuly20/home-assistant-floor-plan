@@ -41,7 +41,6 @@ public class Entity implements Comparable<Entity> {
     private static final String SETTING_NAME_DISPLAY_TYPE = "displayType";
     private static final String SETTING_NAME_ICON_OVERRIDE = "iconOverride";
     private static final String SETTING_NAME_ATTRIBUTE = "attribute";
-    private static final String SETTING_NAME_SELECTED_ENTITIES = "selectedEntities";
     private static final String SETTING_NAME_DISPLAY_CONDITION = "displayCondition";
     private static final String SETTING_NAME_TAP_ACTION = "tapAction";
     private static final String SETTING_NAME_TAP_ACTION_VALUE = "tapActionValue";
@@ -75,7 +74,6 @@ public class Entity implements Comparable<Entity> {
     private DisplayType displayType;
     private String iconOverride;
     private String attribute;
-    private String selectedEntities;
     private DisplayCondition displayCondition;
     private Action tapAction;
     private String tapActionValue;
@@ -180,27 +178,6 @@ public class Entity implements Comparable<Entity> {
 
     public boolean isAttributeModified() {
         return settings.get(name + "." + SETTING_NAME_ATTRIBUTE) != null;
-    }
-
-    public boolean isDeviceGroup() {
-        return name != null && name.startsWith("device.");
-    }
-
-    public String getDeviceReference() {
-        return isDeviceGroup() ? name.substring("device.".length()) : "";
-    }
-
-    public String getSelectedEntities() {
-        return selectedEntities;
-    }
-
-    public void setSelectedEntities(String selectedEntities) {
-        this.selectedEntities = selectedEntities;
-        settings.set(name + "." + SETTING_NAME_SELECTED_ENTITIES, selectedEntities.isEmpty() ? null : selectedEntities);
-    }
-
-    public boolean isSelectedEntitiesModified() {
-        return settings.get(name + "." + SETTING_NAME_SELECTED_ENTITIES) != null;
     }
 
     public DisplayCondition getDisplayCondition() {
@@ -481,7 +458,7 @@ public class Entity implements Comparable<Entity> {
         settings.set(name + "." + SETTING_NAME_ICON_OVERRIDE, null);
         settings.set(name + "." + SETTING_NAME_ATTRIBUTE, null);
         multiLabel.resetToDefaults();
-        settings.set(name + "." + SETTING_NAME_SELECTED_ENTITIES, null);
+        deviceMarker.resetToDefaults();
         settings.set(name + "." + SETTING_NAME_DISPLAY_CONDITION, null);
         settings.set(name + "." + SETTING_NAME_TAP_ACTION, null);
         settings.set(name + "." + SETTING_NAME_TAP_ACTION_VALUE, null);
@@ -583,12 +560,10 @@ public class Entity implements Comparable<Entity> {
         if (displayCondition == Entity.DisplayCondition.NEVER || getAlwaysOn())
             return "";
 
-        boolean deviceGroup = name.startsWith("device.");
-
         String conditionEntity = name;
         String yaml;
-        if (deviceGroup) {
-            List<String[]> lines = MultiLabelTemplateWrapper.parseEntityTokens(selectedEntities);
+        if (deviceMarker.isDeviceGroup()) {
+            List<String[]> lines = deviceMarker.getOvalLines();
             if (lines.isEmpty())
                 return "";
             conditionEntity = lines.get(0)[0];
@@ -723,7 +698,6 @@ public class Entity implements Comparable<Entity> {
         displayType = getSavedEnumValue(DisplayType.class, name + "." + SETTING_NAME_DISPLAY_TYPE, defaultDisplayType());
         iconOverride = settings.get(name + "." + SETTING_NAME_ICON_OVERRIDE, "");
         attribute = settings.get(name + "." + SETTING_NAME_ATTRIBUTE, defaultAttribute());
-        selectedEntities = settings.get(name + "." + SETTING_NAME_SELECTED_ENTITIES, "");
         displayCondition = getSavedEnumValue(DisplayCondition.class, name + "." + SETTING_NAME_DISPLAY_CONDITION, DisplayCondition.ALWAYS);
         tapAction = getSavedEnumValue(Action.class, name + "." + SETTING_NAME_TAP_ACTION, defaultAction());
         tapActionValue = settings.get(name + "." + SETTING_NAME_TAP_ACTION_VALUE, "");
@@ -762,6 +736,7 @@ public class Entity implements Comparable<Entity> {
         saveInitialLightPowerValues();
         saveInitialDoorOrWindowState();
         multiLabel = new MultiLabelTemplateWrapper(settings, name, defaultAdditionalEntities());
+        deviceMarker = new DeviceMarker(settings, name);
     }
 
     private DisplayType defaultDisplayType() {
@@ -928,12 +903,17 @@ public class Entity implements Comparable<Entity> {
         }
     }
 
-    /* Fork hooks: several entities in one oval, see MultiLabelTemplateWrapper. Kept at the
-     * end of the file so upstream changes to Entity don't collide with them. */
+    /* Fork hooks: several entities in one oval (MultiLabelTemplateWrapper) and device.* markers
+     * (DeviceMarker). Kept at the end of the file so upstream changes to Entity don't collide with them. */
     private MultiLabelTemplateWrapper multiLabel;
+    private DeviceMarker deviceMarker;
 
     public MultiLabelTemplateWrapper getMultiLabel() {
         return multiLabel;
+    }
+
+    public DeviceMarker getDeviceMarker() {
+        return deviceMarker;
     }
 
     private String buildOvalYaml(List<String[]> lines) {

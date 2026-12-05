@@ -686,14 +686,13 @@ public class Controller {
             "vacuum.",
             "valve.",
             "water_heater.",
-            "weather.",
-            "device."
+            "weather."
         );
 
         if (name == null)
             return false;
 
-        return sensorPrefixes.stream().anyMatch(name::startsWith);
+        return sensorPrefixes.stream().anyMatch(name::startsWith) || DeviceMarker.isDeviceName(name);
     }
 
     private void build3dProjection() {

@@ -194,12 +194,12 @@ public class EntityOptionsPanel extends JPanel {
         selectedEntitiesLabel = new JLabel();
         selectedEntitiesLabel.setText(resource.getString("HomeAssistantFloorPlan.Panel.selectedEntitiesLabel.text"));
         selectedEntitiesTextField = new JTextField(20);
-        selectedEntitiesTextField.setText(entity.getSelectedEntities());
+        selectedEntitiesTextField.setText(entity.getDeviceMarker().getSelectedEntities());
         selectedEntitiesTextField.setToolTipText(resource.getString("HomeAssistantFloorPlan.Panel.selectedEntitiesLabel.tooltip"));
         selectedEntitiesTextField.getDocument().addDocumentListener(new SimpleDocumentListener() {
             @Override
             public void executeUpdate(DocumentEvent e) {
-                entity.setSelectedEntities(selectedEntitiesTextField.getText());
+                entity.getDeviceMarker().setSelectedEntities(selectedEntitiesTextField.getText());
                 markModified();
             }
         });
@@ -779,7 +779,7 @@ public class EntityOptionsPanel extends JPanel {
 
     private void loadDeviceEntities() {
         loadDeviceEntitiesButton.setEnabled(false);
-        final String deviceReference = entity.getDeviceReference();
+        final String deviceReference = entity.getDeviceMarker().getDeviceReference();
         new SwingWorker<List<String>, Void>() {
             @Override
             protected List<String> doInBackground() throws Exception {
@@ -812,7 +812,7 @@ public class EntityOptionsPanel extends JPanel {
         iconOverrideLabel.setForeground(entity.isIconOverrideModified() ? modifiedColor : Color.BLACK);
         attributeLabel.setForeground(entity.isAttributeModified() ? modifiedColor : Color.BLACK);
         additionalEntitiesLabel.setForeground(entity.getMultiLabel().isAdditionalEntitiesModified() ? modifiedColor : Color.BLACK);
-        selectedEntitiesLabel.setForeground(entity.isSelectedEntitiesModified() ? modifiedColor : Color.BLACK);
+        selectedEntitiesLabel.setForeground(entity.getDeviceMarker().isSelectedEntitiesModified() ? modifiedColor : Color.BLACK);
         displayConditionLabel.setForeground(entity.isDisplayConditionModified() ? modifiedColor : Color.BLACK);
         tapActionLabel.setForeground(entity.isTapActionModified() ? modifiedColor : Color.BLACK);
         doubleTapActionLabel.setForeground(entity.isDoubleTapActionModified() ? modifiedColor : Color.BLACK);
@@ -848,7 +848,7 @@ public class EntityOptionsPanel extends JPanel {
     }
 
     private void showHideComponents() {
-        boolean isDeviceGroup = entity.isDeviceGroup();
+        boolean isDeviceGroup = entity.getDeviceMarker().isDeviceGroup();
         boolean isLabel = (Entity.DisplayType)displayTypeComboBox.getSelectedItem() == Entity.DisplayType.LABEL;
         boolean isIcon = !isDeviceGroup && (Entity.DisplayType)displayTypeComboBox.getSelectedItem() == Entity.DisplayType.ICON;
         iconOverrideLabel.setVisible(isIcon);
