@@ -396,17 +396,6 @@ public class Controller {
         buildScenes();
     }
 
-    public void renameEntity(Entity entity, String newName) {
-        for (HomePieceOfFurniture piece : entity.getPiecesOfFurniture())
-            piece.setName(newName);
-    }
-
-    public void openFurnitureProperties(Entity entity) {
-        if (homeController == null) return;
-        home.setSelectedItems(new ArrayList<>(entity.getPiecesOfFurniture()));
-        homeController.modifySelectedFurniture();
-    }
-
     public void stop() {
         stopRequested = true;
         if (photoRenderer != null) {
@@ -1154,5 +1143,12 @@ public class Controller {
         if (haApiClient == null)
             haApiClient = new HaApiClient(settings);
         return haApiClient;
+    }
+
+    /* Fork hook for EntityBrowser's "Rename..." menu: opens SH3D's own furniture dialog. */
+    public void openFurnitureProperties(Entity entity) {
+        if (homeController == null) return;
+        home.setSelectedItems(new ArrayList<>(entity.getPiecesOfFurniture()));
+        homeController.modifySelectedFurniture();
     }
 };
