@@ -55,6 +55,9 @@ public class Settings {
     }
 
     public void set(String name, String value) {
+        /* XML 1.0 forbids most control chars; one NUL makes the whole .sh3d unreadable */
+        if (value != null)
+            value = value.replaceAll("[\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F\\x7F\\uFFFE\\uFFFF]", "");
         String oldValue = get(name);
 
         if (oldValue != null && oldValue.equals(value))

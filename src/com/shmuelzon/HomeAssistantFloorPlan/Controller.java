@@ -585,15 +585,27 @@ public class Controller {
     private static final String CONTROLLER_HA_ENTITY_CACHE_TIME = "haEntityCacheTime";
     private long haEntityCacheTime = 0;
 
+    /* Control characters (e.g. NUL in HA device names) are illegal in XML 1.0 and
+     * make the saved .sh3d unreadable ("Can't parse home XML stream"). */
+    private static String stripXmlIllegalChars(String s) {
+        return s == null ? "" : s.replaceAll("[\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F\\x7F\\uFFFE\\uFFFF]", "");
+    }
+
     private void saveEntityCache(List<String> entityIds) {
         /* newline-separated: device.<name> pseudo entries may contain commas/spaces */
-        settings.set(CONTROLLER_HA_ENTITY_CACHE, String.join("\n", entityIds));
+        List<String> sanitized = new ArrayList<>();
+        for (String id : entityIds) {
+            String clean = stripXmlIllegalChars(id).trim();
+            if (!clean.isEmpty())
+                sanitized.add(clean);
+        }
+        settings.set(CONTROLLER_HA_ENTITY_CACHE, String.join("\n", sanitized));
         haEntityCacheTime = System.currentTimeMillis();
         settings.setLong(CONTROLLER_HA_ENTITY_CACHE_TIME, haEntityCacheTime);
     }
 
     private void loadEntityCache() {
-        String cached = settings.get(CONTROLLER_HA_ENTITY_CACHE, "");
+        String cached = stripXmlIllegalChars(settings.get(CONTROLLER_HA_ENTITY_CACHE, ""));
         if (!cached.isEmpty()) {
             String separator = cached.contains("\n") ? "\\r?\\n" : ",";
             cachedHaEntityIds = new ArrayList<>(Arrays.asList(cached.split(separator)));
