@@ -181,12 +181,12 @@ public class EntityOptionsPanel extends JPanel {
         additionalEntitiesLabel = new JLabel();
         additionalEntitiesLabel.setText(resource.getString("HomeAssistantFloorPlan.Panel.additionalEntitiesLabel.text"));
         additionalEntitiesTextField = new JTextField(20);
-        additionalEntitiesTextField.setText(entity.getAdditionalEntities());
+        additionalEntitiesTextField.setText(entity.getMultiLabel().getAdditionalEntities());
         additionalEntitiesTextField.setToolTipText(resource.getString("HomeAssistantFloorPlan.Panel.additionalEntitiesLabel.tooltip"));
         additionalEntitiesTextField.getDocument().addDocumentListener(new SimpleDocumentListener() {
             @Override
             public void executeUpdate(DocumentEvent e) {
-                entity.setAdditionalEntities(additionalEntitiesTextField.getText());
+                entity.getMultiLabel().setAdditionalEntities(additionalEntitiesTextField.getText());
                 markModified();
             }
         });
@@ -811,7 +811,7 @@ public class EntityOptionsPanel extends JPanel {
         displayTypeLabel.setForeground(entity.isDisplayTypeModified() ? modifiedColor : Color.BLACK);
         iconOverrideLabel.setForeground(entity.isIconOverrideModified() ? modifiedColor : Color.BLACK);
         attributeLabel.setForeground(entity.isAttributeModified() ? modifiedColor : Color.BLACK);
-        additionalEntitiesLabel.setForeground(entity.isAdditionalEntitiesModified() ? modifiedColor : Color.BLACK);
+        additionalEntitiesLabel.setForeground(entity.getMultiLabel().isAdditionalEntitiesModified() ? modifiedColor : Color.BLACK);
         selectedEntitiesLabel.setForeground(entity.isSelectedEntitiesModified() ? modifiedColor : Color.BLACK);
         displayConditionLabel.setForeground(entity.isDisplayConditionModified() ? modifiedColor : Color.BLACK);
         tapActionLabel.setForeground(entity.isTapActionModified() ? modifiedColor : Color.BLACK);

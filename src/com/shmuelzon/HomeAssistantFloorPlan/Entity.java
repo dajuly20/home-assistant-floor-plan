@@ -2,7 +2,6 @@ package com.shmuelzon.HomeAssistantFloorPlan;
 
 import java.beans.PropertyChangeListener;
 import java.beans.PropertyChangeSupport;
-import java.util.ArrayList;
 import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.List;
@@ -42,7 +41,6 @@ public class Entity implements Comparable<Entity> {
     private static final String SETTING_NAME_DISPLAY_TYPE = "displayType";
     private static final String SETTING_NAME_ICON_OVERRIDE = "iconOverride";
     private static final String SETTING_NAME_ATTRIBUTE = "attribute";
-    private static final String SETTING_NAME_ADDITIONAL_ENTITIES = "additionalEntities";
     private static final String SETTING_NAME_SELECTED_ENTITIES = "selectedEntities";
     private static final String SETTING_NAME_DISPLAY_CONDITION = "displayCondition";
     private static final String SETTING_NAME_TAP_ACTION = "tapAction";
@@ -64,7 +62,6 @@ public class Entity implements Comparable<Entity> {
     private static final String SETTING_NAME_DISPLAY_FURNITURE_CONDITION_VALUE = "displayFurnitureConditionValue";
     private static final String SETTING_NAME_OPEN_FURNITURE_CONDITION = "openFurnitureCondition";
     private static final String SETTING_NAME_OPEN_FURNITURE_CONDITION_VALUE = "openFurnitureConditionValue";
-    private static final double ADDITIONAL_ENTITY_LINE_SPACING_PERCENT = 3.0;
 
     private List<? extends HomePieceOfFurniture> piecesOfFurniture;
     private String id;
@@ -78,7 +75,6 @@ public class Entity implements Comparable<Entity> {
     private DisplayType displayType;
     private String iconOverride;
     private String attribute;
-    private String additionalEntities;
     private String selectedEntities;
     private DisplayCondition displayCondition;
     private Action tapAction;
@@ -184,19 +180,6 @@ public class Entity implements Comparable<Entity> {
 
     public boolean isAttributeModified() {
         return settings.get(name + "." + SETTING_NAME_ATTRIBUTE) != null;
-    }
-
-    public String getAdditionalEntities() {
-        return additionalEntities;
-    }
-
-    public void setAdditionalEntities(String additionalEntities) {
-        this.additionalEntities = additionalEntities;
-        settings.set(name + "." + SETTING_NAME_ADDITIONAL_ENTITIES, additionalEntities.isEmpty() ? null : additionalEntities);
-    }
-
-    public boolean isAdditionalEntitiesModified() {
-        return settings.get(name + "." + SETTING_NAME_ADDITIONAL_ENTITIES) != null;
     }
 
     public boolean isDeviceGroup() {
@@ -497,7 +480,7 @@ public class Entity implements Comparable<Entity> {
         settings.set(name + "." + SETTING_NAME_DISPLAY_TYPE, null);
         settings.set(name + "." + SETTING_NAME_ICON_OVERRIDE, null);
         settings.set(name + "." + SETTING_NAME_ATTRIBUTE, null);
-        settings.set(name + "." + SETTING_NAME_ADDITIONAL_ENTITIES, null);
+        multiLabel.resetToDefaults();
         settings.set(name + "." + SETTING_NAME_SELECTED_ENTITIES, null);
         settings.set(name + "." + SETTING_NAME_DISPLAY_CONDITION, null);
         settings.set(name + "." + SETTING_NAME_TAP_ACTION, null);
@@ -601,26 +584,17 @@ public class Entity implements Comparable<Entity> {
             return "";
 
         boolean deviceGroup = name.startsWith("device.");
-        boolean combineIntoOneOval = displayType == DisplayType.LABEL
-            && additionalEntities != null && !additionalEntities.trim().isEmpty();
 
         String conditionEntity = name;
         String yaml;
         if (deviceGroup) {
-            List<String[]> lines = parseEntityTokens(selectedEntities);
+            List<String[]> lines = MultiLabelTemplateWrapper.parseEntityTokens(selectedEntities);
             if (lines.isEmpty())
                 return "";
             conditionEntity = lines.get(0)[0];
             yaml = buildOvalYaml(lines);
-        } else if (combineIntoOneOval) {
-            /* The Attribute field may itself be an "entity_id|attribute" token (e.g. pointing
-             * at a template helper) to source the primary line's value from a different entity
-             * than this marker's own, while tap/hold actions and the display condition above
-             * still apply to this marker's own entity (conditionEntity stays == name). */
-            List<String[]> lines = new ArrayList<>();
-            lines.add(attribute.contains("|") ? parseEntityTokens(attribute).get(0) : new String[] {name, attribute});
-            lines.addAll(parseEntityTokens(additionalEntities));
-            yaml = buildOvalYaml(lines);
+        } else if (multiLabel.isCombinedIntoOneOval(displayType == DisplayType.LABEL)) {
+            yaml = buildOvalYaml(multiLabel.getOvalLines(attribute));
         } else {
             String additionalYaml = "";
             if (displayType == DisplayType.ICON && ! iconOverride.isEmpty())
@@ -655,28 +629,6 @@ public class Entity implements Comparable<Entity> {
             "%s",
             conditionEntity, state_condition, yaml.replaceAll(".*\\R", "    $0")
         );
-    }
-
-    /* Parses a comma-separated list of "entity_id" or "entity_id|attribute" tokens. */
-    private List<String[]> parseEntityTokens(String csv) {
-        List<String[]> tokens = new ArrayList<>();
-        if (csv == null)
-            return tokens;
-        for (String token : csv.split(",")) {
-            token = token.trim();
-            if (token.isEmpty())
-                continue;
-            String entityId = token;
-            String attr = "";
-            int separatorIndex = token.indexOf('|');
-            if (separatorIndex >= 0) {
-                entityId = token.substring(0, separatorIndex).trim();
-                attr = token.substring(separatorIndex + 1).trim();
-            }
-            if (!entityId.isEmpty())
-                tokens.add(new String[] {entityId, attr});
-        }
-        return tokens;
     }
 
     private String buildElementYaml(String elementType, String entityId, String elementTitle, String extraYaml, double top, double left) {
@@ -719,61 +671,6 @@ public class Entity implements Comparable<Entity> {
             elementType, entityId, elementTitle, extraYaml, top, left, backgroundColor, opacity, scale,
             activeColorStyleYaml,
             actionYaml(tapAction, tapActionValue), actionYaml(doubleTapAction, doubleTapActionValue), actionYaml(holdAction, holdActionValue));
-    }
-
-    /* Renders one or more entities as a single visual oval: the first state-label carries the
-     * background pill (with extra bottom padding to cover the stacked lines), the rest sit
-     * transparently below it, one value per line. lines entries are [entityId, attribute]. */
-    private String buildOvalYaml(List<String[]> lines) {
-        /* The extra lines are offset vertically by a fixed % of the render's height
-         * (ADDITIONAL_ENTITY_LINE_SPACING_PERCENT), which scales with render resolution,
-         * while this padding scales with the (usually small) dashboard font size via em -
-         * the two don't scale together, so on a high-resolution render a modest em value
-         * leaves the pill short of the last line(s). Padding generously to cover 2-3 stacked
-         * lines at typical resolutions; fine-tune scale/position per marker if still short. */
-        int extraLines = lines.size() - 1;
-        double pillBottomPaddingEm = 0.3 + extraLines * 4.0;
-
-        StringBuilder result = new StringBuilder();
-        for (int i = 0; i < lines.size(); i++) {
-            String entityId = lines.get(i)[0];
-            String lineAttribute = lines.get(i)[1];
-            String attributeYaml = (lineAttribute == null || lineAttribute.isEmpty()) ?
-                "" : String.format("    attribute: %s\n", lineAttribute);
-            boolean isPrimary = i == 0;
-            String pillYaml = isPrimary ?
-                String.format(Locale.US,
-                    "      border-radius: 16px\n" +
-                    "      padding: 3px 10px %.2fem\n" +
-                    "      background-color: %s\n", pillBottomPaddingEm, backgroundColor) :
-                "      background-color: transparent\n";
-
-            result.append(String.format(Locale.US,
-                "  - type: state-label\n" +
-                "    entity: %s\n" +
-                "    title: %s\n" +
-                "%s" +
-                "    style:\n" +
-                "      top: %.2f%%\n" +
-                "      left: %.2f%%\n" +
-                "      text-align: center\n" +
-                "      white-space: nowrap\n" +
-                "      line-height: 1.4\n" +
-                "%s" +
-                "      opacity: %d%%\n" +
-                "      transform: translate(-50%%, -50%%) scale(%d%%)\n" +
-                "    tap_action:\n" +
-                "      action: %s\n" +
-                "    double_tap_action:\n" +
-                "      action: %s\n" +
-                "    hold_action:\n" +
-                "      action: %s\n",
-                entityId, isPrimary ? title : entityId, attributeYaml,
-                position.y + i * ADDITIONAL_ENTITY_LINE_SPACING_PERCENT, position.x, pillYaml,
-                opacity, scale,
-                actionYaml(tapAction, tapActionValue), actionYaml(doubleTapAction, doubleTapActionValue), actionYaml(holdAction, holdActionValue)));
-        }
-        return result.toString();
     }
 
     private void saveInitialLightPowerValues() {
@@ -826,7 +723,6 @@ public class Entity implements Comparable<Entity> {
         displayType = getSavedEnumValue(DisplayType.class, name + "." + SETTING_NAME_DISPLAY_TYPE, defaultDisplayType());
         iconOverride = settings.get(name + "." + SETTING_NAME_ICON_OVERRIDE, "");
         attribute = settings.get(name + "." + SETTING_NAME_ATTRIBUTE, defaultAttribute());
-        additionalEntities = settings.get(name + "." + SETTING_NAME_ADDITIONAL_ENTITIES, defaultAdditionalEntities());
         selectedEntities = settings.get(name + "." + SETTING_NAME_SELECTED_ENTITIES, "");
         displayCondition = getSavedEnumValue(DisplayCondition.class, name + "." + SETTING_NAME_DISPLAY_CONDITION, DisplayCondition.ALWAYS);
         tapAction = getSavedEnumValue(Action.class, name + "." + SETTING_NAME_TAP_ACTION, defaultAction());
@@ -865,6 +761,7 @@ public class Entity implements Comparable<Entity> {
         isDoorOrWindow = firstPiece instanceof HomeDoorOrWindow;
         saveInitialLightPowerValues();
         saveInitialDoorOrWindowState();
+        multiLabel = new MultiLabelTemplateWrapper(settings, name, defaultAdditionalEntities());
     }
 
     private DisplayType defaultDisplayType() {
@@ -1031,4 +928,16 @@ public class Entity implements Comparable<Entity> {
         }
     }
 
+    /* Fork hooks: several entities in one oval, see MultiLabelTemplateWrapper. Kept at the
+     * end of the file so upstream changes to Entity don't collide with them. */
+    private MultiLabelTemplateWrapper multiLabel;
+
+    public MultiLabelTemplateWrapper getMultiLabel() {
+        return multiLabel;
+    }
+
+    private String buildOvalYaml(List<String[]> lines) {
+        return MultiLabelTemplateWrapper.buildOvalYaml(lines, title, position, backgroundColor, opacity, scale,
+            actionYaml(tapAction, tapActionValue), actionYaml(doubleTapAction, doubleTapActionValue), actionYaml(holdAction, holdActionValue));
+    }
 }
