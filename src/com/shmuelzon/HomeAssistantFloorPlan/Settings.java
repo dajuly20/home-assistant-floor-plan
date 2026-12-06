@@ -1,13 +1,19 @@
 package com.shmuelzon.HomeAssistantFloorPlan;
 
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 import com.eteks.sweethome3d.model.Home;
 
 public class Settings {
     private static final String PROPERTY_PREFIX = "com.shmuelzon.HomeAssistantFloorPlan.";
+
+    /* Keys already reported as unparsable (report once per key, not on every read) */
+    private static final Set<String> reportedBrokenKeys = Collections.synchronizedSet(new HashSet<String>());
 
     private Home home;
 
@@ -31,11 +37,27 @@ public class Settings {
     }
 
     public int getInteger(String name, int defaultValue) {
-        return Integer.valueOf(get(name, String.valueOf(defaultValue)));
+        String value = get(name);
+        if (value == null)
+            return defaultValue;
+        try {
+            return Integer.parseInt(value.trim());
+        } catch (NumberFormatException e) {
+            reportBroken(name);
+            return defaultValue;
+        }
     }
 
     public long getLong(String name, long defaultValue) {
-        return Long.parseLong(get(name, String.valueOf(defaultValue)));
+        String value = get(name);
+        if (value == null)
+            return defaultValue;
+        try {
+            return Long.parseLong(value.trim());
+        } catch (NumberFormatException e) {
+            reportBroken(name);
+            return defaultValue;
+        }
     }
 
     public List<Long> getListLong(String name, List<Long> defaultValue) {
@@ -43,15 +65,61 @@ public class Settings {
 
         if (values == null)
             return defaultValue;
-        return Arrays.stream(values.split(",")).map(Long::valueOf).collect(Collectors.toList());
+        try {
+            return Arrays.stream(values.split(",")).map(v -> Long.valueOf(v.trim())).collect(Collectors.toList());
+        } catch (NumberFormatException e) {
+            reportBroken(name);
+            return defaultValue;
+        }
     }
 
     public float getFloat(String name, float defaultValue) {
-        return Float.parseFloat(get(name, String.valueOf(defaultValue)));
+        String value = get(name);
+        if (value == null)
+            return defaultValue;
+        try {
+            float parsed = Float.parseFloat(value.trim());
+            if (Float.isNaN(parsed) || Float.isInfinite(parsed))
+                throw new NumberFormatException("not finite");
+            return parsed;
+        } catch (NumberFormatException e) {
+            reportBroken(name);
+            return defaultValue;
+        }
     }
 
     public double getDouble(String name, double defaultValue) {
-        return Double.parseDouble(get(name, String.valueOf(defaultValue)));
+        String value = get(name);
+        if (value == null)
+            return defaultValue;
+        try {
+            double parsed = Double.parseDouble(value.trim());
+            if (Double.isNaN(parsed) || Double.isInfinite(parsed))
+                throw new NumberFormatException("not finite");
+            return parsed;
+        } catch (NumberFormatException e) {
+            reportBroken(name);
+            return defaultValue;
+        }
+    }
+
+    /** Enum setting; unknown/broken names (e.g. from a newer or older plugin) give the default. */
+    public <T extends Enum<T>> T getEnum(String name, Class<T> type, T defaultValue) {
+        String value = get(name);
+        if (value == null)
+            return defaultValue;
+        try {
+            return Enum.valueOf(type, value.trim());
+        } catch (IllegalArgumentException e) {
+            reportBroken(name);
+            return defaultValue;
+        }
+    }
+
+    /* Only the key is logged, never the value (settings may hold the HA token) */
+    private static void reportBroken(String name) {
+        if (reportedBrokenKeys.add(name))
+            System.err.println("HomeAssistantFloorPlan: ignoring unparsable setting '" + name + "', using default");
     }
 
     public void set(String name, String value) {

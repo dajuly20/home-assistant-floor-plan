@@ -73,7 +73,7 @@ $(PLUGIN): $(OBJS)
 build: $(PLUGIN)
 
 clean:
-	$(Q)rm -rf build *.sh3p
+	$(Q)rm -rf build build-test *.sh3p
 
 distclean: clean
 	$(Q)rm -rf dl
@@ -121,4 +121,4 @@ endif
 .PHONY: check
 
 .DEFAULT_GOAL:=build
-.PHONY:=build clean distclean install uninstall test
+.PHONY: build clean distclean install uninstall test

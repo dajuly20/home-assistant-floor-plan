@@ -13,8 +13,10 @@ import java.io.InputStreamReader;
 import java.io.InterruptedIOException;
 import java.lang.InterruptedException;
 import java.nio.channels.ClosedByInterruptException;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.awt.Desktop;
@@ -52,7 +54,19 @@ import javax.vecmath.Vector2d;
 import javax.vecmath.Vector4d;
 
 import com.eteks.sweethome3d.j3d.AbstractPhotoRenderer;
+import com.eteks.sweethome3d.model.Baseboard;
 import com.eteks.sweethome3d.model.Camera;
+import com.eteks.sweethome3d.model.Compass;
+import com.eteks.sweethome3d.model.HomeEnvironment;
+import com.eteks.sweethome3d.model.HomeMaterial;
+import com.eteks.sweethome3d.model.HomeTexture;
+import com.eteks.sweethome3d.model.Label;
+import com.eteks.sweethome3d.model.Level;
+import com.eteks.sweethome3d.model.LightSource;
+import com.eteks.sweethome3d.model.Polyline;
+import com.eteks.sweethome3d.model.TextStyle;
+import com.eteks.sweethome3d.model.Transformation;
+import com.eteks.sweethome3d.model.Wall;
 import com.eteks.sweethome3d.model.Home;
 import com.eteks.sweethome3d.viewcontroller.HomeController;
 import com.eteks.sweethome3d.model.HomeFurnitureGroup;
@@ -96,6 +110,11 @@ public class Controller {
      * this key is only read once to migrate output directories that have no marker yet, and is
      * no longer written. Key name is file format - do not rename. */
     private static final String CONTROLLER_LAST_RENDER_FINGERPRINT = "lastRenderFingerprint";
+    /* R-1a (new key, additive): the output directory the legacy key above belongs to. Recorded the
+     * first time this plugin version sees a project that still has the legacy key (= the
+     * outputDirectoryName the old version last used). The legacy key is only migrated into that
+     * directory, never into a different one with possibly foreign images. */
+    private static final String CONTROLLER_LAST_RENDER_FINGERPRINT_DIRECTORY = "lastRenderFingerprintOutputDirectory";
     /* Marker file in the renders directory: which configuration the images in this directory
      * belong to. Its modification time is the moment that configuration took over: images older
      * than the marker are from an earlier configuration and are never reused. */
@@ -131,13 +150,25 @@ public class Controller {
     private String outputRendersDirectoryName;
     private String outputFloorplanDirectoryName;
     private boolean useExistingRenders;
-    /* Only during render(): existing images are reused only if modified at or after this time. */
+    /* Only during render(): existing images are reused only if modified at or after this time
+     * (renders/ and floorplan/ have separate markers, see render()). */
     private long renderReuseValidSince = Long.MAX_VALUE;
+    private long floorplanReuseValidSince = Long.MAX_VALUE;
+    /* Only during render(): the fingerprint computed on the untouched home before rendering. While
+     * rendering, the plugin itself changes light power, door transformations and visibility, so
+     * computeRenderFingerprint() returns this value instead of hashing the modified home. */
+    private volatile String renderFingerprintInProgress = null;
     private String haUrl;
     private String haApiToken;
     private List<String> cachedHaEntityIds = new ArrayList<>();
-    private String lastDeviceFetchWarning = null;
-    private int lastDeviceCount = 0;
+    private volatile String lastDeviceFetchWarning = null;
+    private volatile int lastDeviceCount = 0;
+    /* R-5: device names loaded once per Controller (= per dialog session) through /api/template.
+     * null = not loaded yet. A failure is remembered too, so later fetches neither wait up to 30 s
+     * again nor show the same warning again; fetchEntitiesFromHomeAssistant(true) retries. */
+    private volatile List<String> sessionDeviceNames = null;
+    private volatile String sessionDeviceError = null;
+    private volatile String deviceFetchStatus = null;
     private Scenes scenes;
 
     private HomeController homeController;
@@ -153,6 +184,7 @@ public class Controller {
         camera = home.getCamera().clone();
         propertyChangeSupport = new PropertyChangeSupport(this);
         loadDefaultSettings();
+        rememberLegacyFingerprintDirectory();
         loadEntityCache();
         createHomeAssistantEntities();
 
@@ -164,11 +196,11 @@ public class Controller {
     public void loadDefaultSettings() {
         renderWidth = settings.getInteger(CONTROLLER_RENDER_WIDTH, 1024);
         renderHeight = settings.getInteger(CONTROLLER_RENDER_HEIGHT, 576);
-        lightMixingMode = LightMixingMode.valueOf(settings.get(CONTROLLER_LIGHT_MIXING_MODE, LightMixingMode.CSS.name()));
+        lightMixingMode = settings.getEnum(CONTROLLER_LIGHT_MIXING_MODE, LightMixingMode.class, LightMixingMode.CSS);
         sensitivity = settings.getInteger(CONTROLLER_SENSITIVTY, 10);
-        renderer = Renderer.valueOf(settings.get(CONTROLLER_RENDERER, Renderer.YAFARAY.name()));
-        quality = Quality.valueOf(settings.get(CONTROLLER_QUALITY, Quality.HIGH.name()));
-        imageFormat = ImageFormat.valueOf(settings.get(CONTROLLER_IMAGE_FORMAT, ImageFormat.PNG.name()));
+        renderer = settings.getEnum(CONTROLLER_RENDERER, Renderer.class, Renderer.YAFARAY);
+        quality = settings.getEnum(CONTROLLER_QUALITY, Quality.class, Quality.HIGH);
+        imageFormat = settings.getEnum(CONTROLLER_IMAGE_FORMAT, ImageFormat.class, ImageFormat.PNG);
         renderDateTimes = settings.getListLong(CONTROLLER_RENDER_TIME, Arrays.asList(camera.getTime()));
         baseFolderName = settings.get(CONTROLLER_BASE_FOLDER_NAME, "/local/floorplan");
         outputDirectoryName = settings.get(CONTROLLER_OUTPUT_DIRECTORY_NAME, System.getProperty("user.home"));
@@ -404,6 +436,8 @@ public class Controller {
     }
 
     public void setHaUrl(String haUrl) {
+        if (haUrl == null ? this.haUrl != null : !haUrl.equals(this.haUrl))
+            resetDeviceSessionCache();
         this.haUrl = haUrl;
         settings.set(CONTROLLER_HA_URL, haUrl);
     }
@@ -413,8 +447,16 @@ public class Controller {
     }
 
     public void setHaApiToken(String haApiToken) {
+        if (haApiToken == null ? this.haApiToken != null : !haApiToken.equals(this.haApiToken))
+            resetDeviceSessionCache();
         this.haApiToken = haApiToken;
         settings.set(CONTROLLER_HA_API_TOKEN, haApiToken);
+    }
+
+    /* Another HA instance or token may see other devices (or now be allowed to use /api/template). */
+    private void resetDeviceSessionCache() {
+        sessionDeviceNames = null;
+        sessionDeviceError = null;
     }
 
     /* Cheap liveness/auth check - used to detect a stored token that looks present but was
@@ -424,25 +466,61 @@ public class Controller {
      * caches the mostly-static /api/ root regardless of the Authorization header would make
      * a /api/ check lie. no-cache headers guard against that even on /api/states. */
     public boolean isHaApiTokenValid() {
-        if (haUrl == null || haUrl.isEmpty() || haApiToken == null || haApiToken.isEmpty())
-            return false;
+        return checkHaApiToken() == HaTokenStatus.OK;
+    }
+
+    /* R-3: result of the token check. Only UNAUTHORIZED means "log in again"; UNREACHABLE (HA
+     * down, DNS, timeout, proxy error, 5xx, invalid URL) says nothing about the token. */
+    public enum HaTokenStatus { OK, UNAUTHORIZED, UNREACHABLE }
+
+    public HaTokenStatus checkHaApiToken() {
+        return checkHaApiToken(haUrl, haApiToken, 4000);
+    }
+
+    static HaTokenStatus checkHaApiToken(String url, String token, int timeoutMs) {
+        if (token == null || token.isEmpty())
+            return HaTokenStatus.UNAUTHORIZED;
+        if (url == null || url.trim().isEmpty())
+            return HaTokenStatus.UNREACHABLE;
         try {
-            String apiUrl = haUrl.replaceAll("/+$", "") + "/api/states";
+            String apiUrl = url.trim().replaceAll("/+$", "") + "/api/states";
             HttpURLConnection connection = (HttpURLConnection) new URL(apiUrl).openConnection();
             connection.setRequestMethod("GET");
-            connection.setRequestProperty("Authorization", "Bearer " + haApiToken);
+            connection.setRequestProperty("Authorization", "Bearer " + token);
             connection.setRequestProperty("Cache-Control", "no-cache, no-store");
             connection.setRequestProperty("Pragma", "no-cache");
             connection.setUseCaches(false);
-            connection.setConnectTimeout(4000);
-            connection.setReadTimeout(4000);
-            return connection.getResponseCode() == 200;
+            connection.setConnectTimeout(timeoutMs);
+            connection.setReadTimeout(timeoutMs);
+            try {
+                return haTokenStatusForResponseCode(connection.getResponseCode());
+            } finally {
+                connection.disconnect();
+            }
         } catch (IOException e) {
-            return false;
+            return HaTokenStatus.UNREACHABLE;
+        } catch (RuntimeException e) {
+            /* e.g. non-HTTP URL (ClassCastException) or illegal characters in the URL */
+            return HaTokenStatus.UNREACHABLE;
         }
     }
 
+    static HaTokenStatus haTokenStatusForResponseCode(int responseCode) {
+        if (responseCode == 401 || responseCode == 403)
+            return HaTokenStatus.UNAUTHORIZED;
+        if (responseCode >= 200 && responseCode < 300)
+            return HaTokenStatus.OK;
+        return HaTokenStatus.UNREACHABLE;
+    }
+
+    /* Fetches all state entity ids. Devices (/api/template, slow) are loaded only once per
+     * Controller session; later calls reuse that result (also a failed one). See R-5. */
     public List<String> fetchEntitiesFromHomeAssistant() throws IOException {
+        return fetchEntitiesFromHomeAssistant(false);
+    }
+
+    /* refreshDevices = true forces a new /api/template device lookup (e.g. a "reload devices" button). */
+    public List<String> fetchEntitiesFromHomeAssistant(boolean refreshDevices) throws IOException {
         String apiUrl = haUrl.replaceAll("/+$", "") + "/api/states";
         HttpURLConnection connection = (HttpURLConnection) new URL(apiUrl).openConnection();
         connection.setRequestMethod("GET");
@@ -472,19 +550,27 @@ public class Controller {
         /* Devices are not states, so pull them separately and expose them as "device.<name>"
          * pseudo entities so they show up in the picker and name matching like everything else. */
         lastDeviceFetchWarning = null;
-        lastDeviceCount = 0;
-        try {
-            List<String> deviceNames = fetchDeviceNamesFromHomeAssistant();
-            for (String deviceName : deviceNames)
-                entityIds.add("device." + deviceName);
-            lastDeviceCount = deviceNames.size();
-            if (deviceNames.isEmpty())
-                lastDeviceFetchWarning = "No Home Assistant devices were returned by /api/template. "
-                    + "Check that the API is enabled and the token has access.";
-        } catch (IOException e) {
-            /* /api/template may be disabled - devices are optional, keep the state entities */
-            lastDeviceFetchWarning = "Could not load devices (/api/template): " + e.getMessage();
+        boolean loadDevices = refreshDevices || (sessionDeviceNames == null && sessionDeviceError == null);
+        if (loadDevices) {
+            try {
+                sessionDeviceNames = fetchDeviceNamesFromHomeAssistant();
+                sessionDeviceError = null;
+                if (sessionDeviceNames.isEmpty())
+                    lastDeviceFetchWarning = "No Home Assistant devices were returned by /api/template. "
+                        + "Check that the API is enabled and the token has access.";
+            } catch (IOException e) {
+                /* /api/template may be disabled - devices are optional, keep the state entities.
+                 * Remembered for this session: no new 30 s wait and no repeated warning. */
+                sessionDeviceNames = null;
+                sessionDeviceError = "Could not load devices (/api/template): " + e.getMessage();
+                lastDeviceFetchWarning = sessionDeviceError;
+            }
         }
+        List<String> deviceNames = sessionDeviceNames != null ? sessionDeviceNames : Collections.<String>emptyList();
+        for (String deviceName : deviceNames)
+            entityIds.add("device." + deviceName);
+        lastDeviceCount = deviceNames.size();
+        deviceFetchStatus = describeDeviceFetchStatus(loadDevices, sessionDeviceNames, sessionDeviceError);
 
         cachedHaEntityIds = entityIds;
         saveEntityCache(entityIds);
@@ -495,8 +581,22 @@ public class Controller {
         return cachedHaEntityIds;
     }
 
+    /* Warning of the *last* fetch, only if the device lookup ran in that fetch and had a problem.
+     * Since devices are loaded once per session, this is non-null at most once per problem. */
     public String getLastDeviceFetchWarning() {
         return lastDeviceFetchWarning;
+    }
+
+    /* Short, always available status text of the device list for a status label, e.g.
+     * "12 devices (loaded)", "12 devices (cached this session)" or "Devices unavailable: ...". */
+    public String getDeviceFetchStatus() {
+        return deviceFetchStatus;
+    }
+
+    static String describeDeviceFetchStatus(boolean loadedNow, List<String> deviceNames, String error) {
+        if (deviceNames == null)
+            return error != null ? error + (loadedNow ? "" : " (not retried this session)") : "Devices not loaded";
+        return deviceNames.size() + " devices (" + (loadedNow ? "loaded" : "cached this session") + ")";
     }
 
     public int getLastDeviceCount() {
@@ -811,12 +911,15 @@ public class Controller {
         return home == null || home.getFurniture().isEmpty();
     }
 
-    /* Fingerprints everything that actually affects the rendered 3D images (camera,
-     * resolution/format, rendering times, light mixing mode, and which lights/visibility-
-     * or open-conditions exist and how they're configured). Overlay-only settings (icon,
-     * label, tap actions, position, colors, ...) deliberately do not affect this, since
-     * they only change the generated YAML, not the images themselves. */
-    private String computeRenderFingerprint() {
+    /* Fingerprint of the configuration as it was computed before R-1b (camera, resolution/format,
+     * rendering times, light mixing mode, lights and visibility/open conditions). Kept unchanged
+     * only to recognise directories rendered by older versions (legacy settings key and R-1 marker
+     * files), see renderReuseValidSince(). Do not change this method. */
+    private String computeLegacyRenderFingerprint() {
+        return md5Hex(legacyRenderFingerprintText());
+    }
+
+    private String legacyRenderFingerprintText() {
         StringBuilder sb = new StringBuilder();
         sb.append("camera:").append(camera.getX()).append(',').append(camera.getY()).append(',')
             .append(camera.getZ()).append(',').append(camera.getYaw()).append(',').append(camera.getPitch())
@@ -843,12 +946,193 @@ public class Controller {
         }
         Collections.sort(conditionFingerprints);
         sb.append("conditions:").append(conditionFingerprints).append('\n');
+        return sb.toString();
+    }
 
+    /* Fingerprints everything that affects the 3D renders in renders/: the legacy part above plus
+     * renderer, quality and a checksum of the home content (walls, rooms, furniture, levels,
+     * labels, polylines, environment, compass). Overlay-only settings (icon, label, tap actions,
+     * position, colors, ...) deliberately do not count, they only change the YAML.
+     * During render() the value computed on the untouched home is returned (the plugin changes
+     * light power, door transformations and visibility while rendering). */
+    String computeRenderFingerprint() {
+        String inProgress = renderFingerprintInProgress;
+        if (inProgress != null)
+            return inProgress;
+        String homeHash = computeHomeContentHash(home);
+        if (homeHash == null)
+            return null;
+        return md5Hex(legacyRenderFingerprintText()
+            + "renderer:" + renderer + "\n"
+            + "quality:" + quality + "\n"
+            + "lens:" + camera.getLens() + "\n"
+            + "home:" + homeHash + "\n");
+    }
+
+    /* Fingerprint of the images in floorplan/: the renders plus the compositing settings.
+     * sensitivity only changes the overlays, so changing it recomputes floorplan/ (cheap) but
+     * does not re-render renders/ (expensive). */
+    String computeFloorplanFingerprint(String renderFingerprint) {
+        if (renderFingerprint == null)
+            return null;
+        return md5Hex(renderFingerprint + "\nsensitivity:" + sensitivity + "\n");
+    }
+
+    private static String md5Hex(String text) {
         try {
-            return Utils.bytesToHex(MessageDigest.getInstance("MD5").digest(sb.toString().getBytes("UTF-8")));
+            return Utils.bytesToHex(MessageDigest.getInstance("MD5").digest(text.getBytes("UTF-8")));
         } catch (Exception e) {
             /* Should never happen (MD5/UTF-8 always available) - fall back to forcing a re-render. */
             return null;
+        }
+    }
+
+    /* Streams stable, deterministic values into a digest - no large intermediate string. Floats are
+     * written with Float.toString, null as "~", every value is terminated so that adjacent values
+     * cannot run into each other. */
+    private static final class ContentHasher {
+        private final MessageDigest digest;
+
+        ContentHasher(MessageDigest digest) {
+            this.digest = digest;
+        }
+
+        ContentHasher add(Object value) {
+            String s;
+            if (value == null)
+                s = "~";
+            else if (value instanceof float[][])
+                s = Arrays.deepToString((float[][]) value);
+            else if (value instanceof float[])
+                s = Arrays.toString((float[]) value);
+            else
+                s = value.toString();
+            digest.update(s.getBytes(StandardCharsets.UTF_8));
+            digest.update((byte) 0x1F);
+            return this;
+        }
+
+        ContentHasher tag(String name) {
+            digest.update((byte) 0x1E);
+            return add(name);
+        }
+
+        ContentHasher texture(HomeTexture texture) {
+            if (texture == null)
+                return add(null);
+            /* Not the image Content: its URL depends on where/how the .sh3d was loaded and saved. */
+            return add(texture.getCatalogId()).add(texture.getName()).add(texture.getWidth())
+                .add(texture.getHeight()).add(texture.getXOffset()).add(texture.getYOffset())
+                .add(texture.getAngle()).add(texture.getScale()).add(texture.isLeftToRightOriented());
+        }
+
+        ContentHasher level(Level level) {
+            return level == null ? add(null) : add(level.getName()).add(level.getElevation()).add(level.getElevationIndex());
+        }
+    }
+
+    /* Checksum of the home content that influences the rendered images. Package-private and static
+     * so the smoke test can check it without rendering. Returns null only if MD5 is missing. */
+    static String computeHomeContentHash(Home home) {
+        MessageDigest digest;
+        try {
+            digest = MessageDigest.getInstance("MD5");
+        } catch (NoSuchAlgorithmException e) {
+            return null;
+        }
+        ContentHasher h = new ContentHasher(digest);
+
+        h.tag("wallHeight").add(home.getWallHeight());
+        h.tag("selectedLevel").level(home.getSelectedLevel());
+        for (Level level : home.getLevels()) {
+            h.tag("level").level(level).add(level.getFloorThickness()).add(level.getHeight())
+                .add(level.isVisible()).add(level.isViewable());
+        }
+        for (Wall wall : home.getWalls()) {
+            h.tag("wall").add(wall.getXStart()).add(wall.getYStart()).add(wall.getXEnd()).add(wall.getYEnd())
+                .add(wall.getArcExtent()).add(wall.getThickness()).add(wall.getHeight()).add(wall.getHeightAtEnd())
+                .add(wall.getLeftSideColor()).texture(wall.getLeftSideTexture()).add(wall.getLeftSideShininess())
+                .add(wall.getRightSideColor()).texture(wall.getRightSideTexture()).add(wall.getRightSideShininess())
+                .add(wall.getTopColor()).level(wall.getLevel());
+            for (Baseboard baseboard : new Baseboard[] {wall.getLeftSideBaseboard(), wall.getRightSideBaseboard()}) {
+                if (baseboard == null)
+                    h.add(null);
+                else
+                    h.add(baseboard.getThickness()).add(baseboard.getHeight()).add(baseboard.getColor())
+                        .texture(baseboard.getTexture());
+            }
+        }
+        for (Room room : home.getRooms()) {
+            /* the name counts too: OVERLAY mode groups lights per room name */
+            h.tag("room").add(room.getName()).add(room.getPoints()).add(room.isFloorVisible())
+                .add(room.getFloorColor()).texture(room.getFloorTexture()).add(room.getFloorShininess())
+                .add(room.isCeilingVisible()).add(room.getCeilingColor()).texture(room.getCeilingTexture())
+                .add(room.getCeilingShininess()).add(room.isCeilingFlat()).level(room.getLevel());
+        }
+        hashFurniture(h, home.getFurniture());
+        for (Label label : home.getLabels()) {
+            TextStyle style = label.getStyle();
+            h.tag("label").add(label.getText()).add(label.getX()).add(label.getY()).add(label.getAngle())
+                .add(label.getPitch()).add(label.getElevation()).add(label.getColor()).add(label.getOutlineColor())
+                .add(style == null ? null : style.getFontName() + "/" + style.getFontSize() + "/"
+                    + style.isBold() + "/" + style.isItalic())
+                .level(label.getLevel());
+        }
+        for (Polyline polyline : home.getPolylines()) {
+            h.tag("polyline").add(polyline.getPoints()).add(polyline.getThickness()).add(polyline.getColor())
+                .add(polyline.getElevation()).add(polyline.isClosedPath()).add(polyline.getDashStyle())
+                .level(polyline.getLevel());
+        }
+        HomeEnvironment env = home.getEnvironment();
+        h.tag("environment").add(env.getGroundColor()).texture(env.getGroundTexture()).add(env.getSkyColor())
+            .texture(env.getSkyTexture()).add(env.getLightColor()).add(env.getCeillingLightColor())
+            .add(env.getWallsAlpha()).add(env.isAllLevelsVisible());
+        Compass compass = home.getCompass();
+        if (compass != null)
+            h.tag("compass").add(compass.getNorthDirection()).add(compass.getLatitude())
+                .add(compass.getLongitude()).add(compass.getTimeZone());
+
+        return Utils.bytesToHex(digest.digest());
+    }
+
+    private static void hashFurniture(ContentHasher h, List<HomePieceOfFurniture> furniture) {
+        for (HomePieceOfFurniture piece : furniture) {
+            if (piece instanceof HomeFurnitureGroup) {
+                h.tag("group").add(piece.getName()).add(piece.isVisible());
+                hashFurniture(h, ((HomeFurnitureGroup) piece).getFurniture());
+                h.tag("endGroup");
+                continue;
+            }
+            h.tag("piece").add(piece.getCatalogId()).add(piece.getName()).add(piece.isVisible())
+                .add(piece.getX()).add(piece.getY()).add(piece.getElevation()).add(piece.getAngle())
+                .add(piece.getPitch()).add(piece.getRoll()).add(piece.getWidth()).add(piece.getDepth())
+                .add(piece.getHeight()).add(piece.isModelMirrored()).add(piece.getModelSize())
+                .add(piece.getModelRotation()).add(piece.getModelFlags()).add(piece.isBackFaceShown())
+                .add(piece.getColor()).texture(piece.getTexture()).add(piece.getShininess())
+                .add(piece.getStaircaseCutOutShape()).level(piece.getLevel());
+            HomeMaterial[] materials = piece.getModelMaterials();
+            if (materials != null) {
+                for (HomeMaterial material : materials) {
+                    if (material == null) {
+                        h.add(null);
+                        continue;
+                    }
+                    h.add(material.getName()).add(material.getKey()).add(material.getColor())
+                        .texture(material.getTexture()).add(material.getShininess());
+                }
+            }
+            Transformation[] transformations = piece.getModelTransformations();
+            if (transformations != null) {
+                for (Transformation transformation : transformations)
+                    h.add(transformation.getName()).add(transformation.getMatrix());
+            }
+            if (piece instanceof HomeLight) {
+                HomeLight light = (HomeLight) piece;
+                h.add(light.getPower());
+                for (LightSource source : light.getLightSources())
+                    h.add(source.getX()).add(source.getY()).add(source.getZ()).add(source.getColor())
+                        .add(source.getDiameter());
+            }
         }
     }
 
@@ -857,33 +1141,79 @@ public class Controller {
      *   currentFingerprint: computeRenderFingerprint() of the current configuration (may be null)
      *   markerContent:      content of RENDER_FINGERPRINT_FILE_NAME, or null if it does not exist
      *   markerMtime:        modification time of the marker (ms), ignored if markerContent is null
-     *   legacyFingerprint:  old CONTROLLER_LAST_RENDER_FINGERPRINT setting (may be null/empty)
+     *   legacyFingerprint:  old CONTROLLER_LAST_RENDER_FINGERPRINT setting (may be null/empty);
+     *                       the caller passes null unless legacyFingerprintApplies() (R-1a)
+     *   previousAlgorithmFingerprint: computeLegacyRenderFingerprint() of the current
+     *                       configuration (may be null). The legacy key and R-1 markers were
+     *                       written with that older algorithm; a match is accepted once and the
+     *                       caller rewrites the marker with the current fingerprint.
      * Returns null if the configuration changed (a fresh marker must be written and only images
      * newer than it may be reused), RENDER_REUSE_ALL if every existing image belongs to the current
      * configuration, otherwise the earliest modification time an image must have to be reused. */
     static Long renderReuseValidSince(String currentFingerprint, String markerContent, long markerMtime, String legacyFingerprint) {
+        return renderReuseValidSince(currentFingerprint, markerContent, markerMtime, legacyFingerprint, null);
+    }
+
+    static Long renderReuseValidSince(String currentFingerprint, String markerContent, long markerMtime,
+                                      String legacyFingerprint, String previousAlgorithmFingerprint) {
         if (currentFingerprint == null)
             return null;
         if (markerContent == null) {
             /* No marker yet: directory rendered by an older plugin version (or new/empty). The old
              * settings key was only written after a complete run, so if it matches, the images on
              * disk are a complete set for this configuration. */
-            if (currentFingerprint.equals(legacyFingerprint))
+            if (legacyFingerprint != null && !legacyFingerprint.isEmpty()
+                    && (legacyFingerprint.equals(currentFingerprint) || legacyFingerprint.equals(previousAlgorithmFingerprint)))
                 return RENDER_REUSE_ALL;
             return null;
         }
+        String storedFingerprint = markerFingerprint(markerContent);
+        if (storedFingerprint == null || storedFingerprint.isEmpty())
+            return null;
+        if (!storedFingerprint.equals(currentFingerprint) && !storedFingerprint.equals(previousAlgorithmFingerprint))
+            return null;
+        return markerReusesOlderImages(markerContent) ? RENDER_REUSE_ALL : markerMtime;
+    }
+
+    static String markerFingerprint(String markerContent) {
         String storedFingerprint = null;
-        boolean reuseOlderImages = false;
         for (String line : markerContent.split("\\r?\\n")) {
             line = line.trim();
             if (line.startsWith(RENDER_FINGERPRINT_KEY))
                 storedFingerprint = line.substring(RENDER_FINGERPRINT_KEY.length());
-            else if (line.equals(RENDER_REUSE_OLDER_IMAGES_LINE))
-                reuseOlderImages = true;
         }
-        if (!currentFingerprint.equals(storedFingerprint))
-            return null;
-        return reuseOlderImages ? RENDER_REUSE_ALL : markerMtime;
+        return storedFingerprint;
+    }
+
+    private static boolean markerReusesOlderImages(String markerContent) {
+        for (String line : markerContent.split("\\r?\\n"))
+            if (line.trim().equals(RENDER_REUSE_OLDER_IMAGES_LINE))
+                return true;
+        return false;
+    }
+
+    /* R-1a: the legacy settings key is project wide, not per directory. It may only be migrated
+     * into the output directory it was written for (recorded in
+     * CONTROLLER_LAST_RENDER_FINGERPRINT_DIRECTORY), never into another one with foreign images. */
+    static boolean legacyFingerprintApplies(String currentOutputDirectory, String legacyOutputDirectory) {
+        if (currentOutputDirectory == null || legacyOutputDirectory == null
+                || currentOutputDirectory.trim().isEmpty() || legacyOutputDirectory.trim().isEmpty())
+            return false;
+        try {
+            return Paths.get(currentOutputDirectory.trim()).toAbsolutePath().normalize()
+                .equals(Paths.get(legacyOutputDirectory.trim()).toAbsolutePath().normalize());
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /* Called once per Controller: if the project still has the legacy key and no directory was
+     * recorded for it yet, it belongs to the outputDirectoryName stored by the old version. */
+    private void rememberLegacyFingerprintDirectory() {
+        String legacy = settings.get(CONTROLLER_LAST_RENDER_FINGERPRINT, "");
+        if (!legacy.isEmpty() && settings.get(CONTROLLER_LAST_RENDER_FINGERPRINT_DIRECTORY, null) == null
+                && outputDirectoryName != null && !outputDirectoryName.isEmpty())
+            settings.set(CONTROLLER_LAST_RENDER_FINGERPRINT_DIRECTORY, outputDirectoryName);
     }
 
     /* True if an existing image file may be used instead of rendering/computing it again. */
@@ -891,7 +1221,7 @@ public class Controller {
         return useExistingRenders && fileExists && fileMtime >= validSince;
     }
 
-    private boolean canReuseImage(File file) {
+    private boolean canReuseImage(File file, long validSince) {
         /* Same clock as the marker (Files.getLastModifiedTime): on Java 8/Linux File.lastModified()
          * drops the milliseconds (JDK-8177809), which would make same-second images look stale. */
         if (!file.exists())
@@ -902,41 +1232,144 @@ public class Controller {
         } catch (IOException e) {
             return false;
         }
-        return canReuseImage(useExistingRenders, true, mtime, renderReuseValidSince);
+        return canReuseImage(useExistingRenders, true, mtime, validSince);
+    }
+
+    /* Reads a reusable image; null if it is unreadable or truncated (e.g. left half-written by a
+     * version before R-1c), so the caller renders/computes it again instead of failing. */
+    private static BufferedImage readReusableImage(File file) throws InterruptedIOException {
+        try {
+            return ImageIO.read(file);
+        } catch (InterruptedIOException e) {
+            throw e;
+        } catch (IOException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    /* Suffix of the temp file an image is written to before it is renamed to its final name. Temp
+     * files never have an image's final name, so a left-over one is never reused as an image. */
+    static final String PARTIAL_FILE_SUFFIX = ".part";
+
+    static File partialFileFor(File target) {
+        return new File(target.getAbsoluteFile().getParentFile(), "." + target.getName() + PARTIAL_FILE_SUFFIX);
+    }
+
+    /* R-1c: writes into a temp file in the same directory and renames it to the final name, so an
+     * aborted run never leaves a half-written image under the final name. */
+    static void writeImageAtomically(BufferedImage image, String format, File target) throws IOException {
+        File partial = partialFileFor(target);
+        boolean written = false;
+        try {
+            if (!ImageIO.write(image, format, partial))
+                throw new IOException("No image writer for format " + format + " (" + target + ")");
+            moveIntoPlace(partial.toPath(), target.toPath());
+            written = true;
+        } finally {
+            if (!written)
+                Files.deleteIfExists(partial.toPath());
+        }
+    }
+
+    static void writeBytesAtomically(byte[] content, File target) throws IOException {
+        File partial = partialFileFor(target);
+        boolean written = false;
+        try {
+            Files.write(partial.toPath(), content);
+            moveIntoPlace(partial.toPath(), target.toPath());
+            written = true;
+        } finally {
+            if (!written)
+                Files.deleteIfExists(partial.toPath());
+        }
+    }
+
+    private static void moveIntoPlace(java.nio.file.Path source, java.nio.file.Path target) throws IOException {
+        try {
+            Files.move(source, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (AtomicMoveNotSupportedException e) {
+            Files.move(source, target, StandardCopyOption.REPLACE_EXISTING);
+        }
     }
 
     private java.nio.file.Path renderFingerprintFile() {
         return Paths.get(outputRendersDirectoryName, RENDER_FINGERPRINT_FILE_NAME);
     }
 
-    /* Reads the marker of the current renders directory and applies renderReuseValidSince(). */
-    private Long readRenderReuseValidSince(String currentFingerprint) {
-        java.nio.file.Path marker = renderFingerprintFile();
+    private java.nio.file.Path floorplanFingerprintFile() {
+        return Paths.get(outputFloorplanDirectoryName, RENDER_FINGERPRINT_FILE_NAME);
+    }
+
+    /* Content (null if missing) and mtime of a marker file; unreadable = treated as changed. */
+    private static final class MarkerState {
         String content = null;
         long mtime = 0;
-        boolean markerUnreadable = false;
+        boolean unreadable = false;
+    }
+
+    private static MarkerState readMarker(java.nio.file.Path marker) {
+        MarkerState state = new MarkerState();
         try {
             if (Files.isRegularFile(marker)) {
-                content = new String(Files.readAllBytes(marker), StandardCharsets.UTF_8);
-                mtime = Files.getLastModifiedTime(marker).toMillis();
+                state.content = new String(Files.readAllBytes(marker), StandardCharsets.UTF_8);
+                state.mtime = Files.getLastModifiedTime(marker).toMillis();
             }
         } catch (IOException e) {
-            content = null;  /* unreadable marker = treat as changed, never reuse stale images */
-            markerUnreadable = true;
+            state.content = null;  /* unreadable marker = treat as changed, never reuse stale images */
+            state.unreadable = true;
         }
+        return state;
+    }
+
+    /* Legacy key value if it may be used for the current output directory (R-1a), else null. */
+    private String applicableLegacyFingerprint() {
+        if (!legacyFingerprintApplies(outputDirectoryName, settings.get(CONTROLLER_LAST_RENDER_FINGERPRINT_DIRECTORY, null)))
+            return null;
+        return settings.get(CONTROLLER_LAST_RENDER_FINGERPRINT, "");
+    }
+
+    /* Reads the marker of the current renders directory and applies renderReuseValidSince(). */
+    private Long readRenderReuseValidSince(String currentFingerprint, MarkerState marker) {
         /* The legacy key is only a migration aid for directories without any marker; an existing
          * but unreadable marker must not fall back to it. */
-        String legacyFingerprint = (content == null && !markerUnreadable)
-            ? settings.get(CONTROLLER_LAST_RENDER_FINGERPRINT, "") : null;
-        return renderReuseValidSince(currentFingerprint, content, mtime, legacyFingerprint);
+        String legacyFingerprint = (marker.content == null && !marker.unreadable) ? applicableLegacyFingerprint() : null;
+        return renderReuseValidSince(currentFingerprint, marker.content, marker.mtime, legacyFingerprint,
+            computeLegacyRenderFingerprint());
     }
 
     /* Read-only check the UI can call before rendering starts, to tell the user whether this
      * run will reuse existing renders or force a full re-render, and why. Mirrors the same
      * decision render() makes internally - see computeRenderFingerprint() for exactly what
-     * counts as "render-affecting" and renderReuseValidSince() for the decision. */
+     * counts as "render-affecting" and renderReuseValidSince() for the decision. Only renders/
+     * counts here; floorplan/ images (e.g. after a sensitivity change) are cheap to recompute. */
     public boolean hasRenderAffectingChanges() {
-        return readRenderReuseValidSince(computeRenderFingerprint()) == null;
+        return readRenderReuseValidSince(computeRenderFingerprint(), readMarker(renderFingerprintFile())) == null;
+    }
+
+    /* Makes sure the marker in a directory states currentFingerprint and returns the validSince to
+     * use for images in that directory (see renderReuseValidSince). */
+    private static long establishMarker(java.nio.file.Path marker, MarkerState state, Long validSince,
+                                        String currentFingerprint) throws IOException {
+        if (validSince == null) {
+            /* changed configuration: fresh marker, its mtime is the cut-off for older images */
+            Files.write(marker, (RENDER_FINGERPRINT_KEY + (currentFingerprint == null ? "" : currentFingerprint) + "\n")
+                .getBytes(StandardCharsets.UTF_8));
+            /* currentFingerprint == null never matches, so nothing will be reused */
+            return currentFingerprint == null ? Long.MAX_VALUE : Files.getLastModifiedTime(marker).toMillis();
+        }
+        if (state.content == null) {
+            /* Migrating a directory rendered before R-1: remember that all its images are valid. */
+            Files.write(marker, (RENDER_FINGERPRINT_KEY + currentFingerprint + "\n"
+                + RENDER_REUSE_OLDER_IMAGES_LINE + "\n").getBytes(StandardCharsets.UTF_8));
+        } else if (!currentFingerprint.equals(markerFingerprint(state.content))) {
+            /* Marker written with the pre-R-1b fingerprint: restate it with the current one, but
+             * keep its mtime, which is the cut-off of the run it belongs to. */
+            Files.write(marker, (RENDER_FINGERPRINT_KEY + currentFingerprint + "\n"
+                + (validSince == RENDER_REUSE_ALL ? RENDER_REUSE_OLDER_IMAGES_LINE + "\n" : ""))
+                .getBytes(StandardCharsets.UTF_8));
+            Files.setLastModifiedTime(marker, java.nio.file.attribute.FileTime.fromMillis(state.mtime));
+        }
+        return validSince;
     }
 
     public void render() throws IOException, InterruptedException {
@@ -956,28 +1389,32 @@ public class Controller {
              * cut-off: images older than it are from the old configuration and are re-rendered,
              * even if this run is interrupted half-way and resumed later. The cut-off is the
              * marker's own mtime (set by the same file system clock as the images), so clock skew
-             * on network shares does not matter. */
+             * on network shares does not matter.
+             * The fingerprint is computed here, before anything in the home is touched, and frozen
+             * for the duration of the run (renderFingerprintInProgress). */
             String currentFingerprint = computeRenderFingerprint();
-            Long validSince = readRenderReuseValidSince(currentFingerprint);
-            if (validSince == null) {
-                java.nio.file.Path marker = renderFingerprintFile();
-                Files.write(marker, (RENDER_FINGERPRINT_KEY + (currentFingerprint == null ? "" : currentFingerprint) + "\n")
-                    .getBytes(StandardCharsets.UTF_8));
-                /* currentFingerprint == null never matches, so nothing will be reused */
-                validSince = currentFingerprint == null ? Long.MAX_VALUE : Files.getLastModifiedTime(marker).toMillis();
-            } else if (validSince == RENDER_REUSE_ALL && !Files.isRegularFile(renderFingerprintFile())) {
-                /* Migrating a directory rendered before R-1: remember that all its images are valid. */
-                Files.write(renderFingerprintFile(), (RENDER_FINGERPRINT_KEY + currentFingerprint + "\n"
-                    + RENDER_REUSE_OLDER_IMAGES_LINE + "\n").getBytes(StandardCharsets.UTF_8));
-            }
-            renderReuseValidSince = validSince;
+            renderFingerprintInProgress = currentFingerprint;
+            MarkerState rendersMarker = readMarker(renderFingerprintFile());
+            long rendersValidSince = establishMarker(renderFingerprintFile(), rendersMarker,
+                readRenderReuseValidSince(currentFingerprint, rendersMarker), currentFingerprint);
+
+            /* floorplan/ has its own marker (includes sensitivity). It contains the render
+             * fingerprint, so whenever renders/ gets a fresh marker, floorplan/ does too (written
+             * afterwards, so never older). Directories without it recompute floorplan/ once. */
+            String floorplanFingerprint = computeFloorplanFingerprint(currentFingerprint);
+            MarkerState floorplanMarker = readMarker(floorplanFingerprintFile());
+            long floorplanValidSince = establishMarker(floorplanFingerprintFile(), floorplanMarker,
+                renderReuseValidSince(floorplanFingerprint, floorplanMarker.content, floorplanMarker.mtime, null, null),
+                floorplanFingerprint);
+            renderReuseValidSince = rendersValidSince;
+            floorplanReuseValidSince = combinedValidSince(rendersValidSince, floorplanValidSince);
 
             generateTransparentImage(outputFloorplanDirectoryName + File.separator + TRANSPARENT_IMAGE_NAME + ".png");
             String yaml = String.format(
                 "type: picture-elements\n" +
                 "image: " + getEffectiveBaseFolder() + "/%s.png?version=%s\n" +
                 "elements:\n", TRANSPARENT_IMAGE_NAME, renderHash(TRANSPARENT_IMAGE_NAME, true));
-            
+
             turnOffLightsFromOtherLevels();
             for (Scene scene : scenes) {
                 Files.createDirectories(Paths.get(outputRendersDirectoryName + File.separator + scene.getName()));
@@ -997,7 +1434,10 @@ public class Controller {
 
             yaml += generateEntitiesYaml();
 
-            Files.write(Paths.get(outputDirectoryName + File.separator + "floorplan.yaml"), yaml.getBytes());
+            /* Written in place, not via temp file + rename: floorplan.yaml is often a symlink or a
+             * single-file bind mount into the HA config, and a rename would replace the link /
+             * leave the mount on the old inode. */
+            Files.write(Paths.get(outputDirectoryName, "floorplan.yaml"), yaml.getBytes(StandardCharsets.UTF_8));
         } catch (InterruptedIOException e) {
             throw new InterruptedException();
         } catch (ClosedByInterruptException e) {
@@ -1006,8 +1446,19 @@ public class Controller {
             throw e;
         } finally {
             renderReuseValidSince = Long.MAX_VALUE;
+            floorplanReuseValidSince = Long.MAX_VALUE;
             restoreEntityConfiguration();
+            renderFingerprintInProgress = null;
         }
+    }
+
+    /* floorplan/ images are only valid if they are not older than both markers. */
+    static long combinedValidSince(long rendersValidSince, long floorplanValidSince) {
+        if (floorplanValidSince == RENDER_REUSE_ALL)
+            return rendersValidSince;
+        if (rendersValidSince == RENDER_REUSE_ALL)
+            return floorplanValidSince;
+        return Math.max(rendersValidSince, floorplanValidSince);
     }
 
     private void addEligibleFurnitureToMap(Map<String, List<HomePieceOfFurniture>> furnitureByName, List<HomePieceOfFurniture> lightsFromOtherLevels, List<HomePieceOfFurniture> furnitureList) {
@@ -1238,8 +1689,7 @@ public class Controller {
     private void generateTransparentImage(String fileName) throws IOException {
         BufferedImage image = new BufferedImage(renderWidth, renderHeight, BufferedImage.TYPE_INT_ARGB);
         image.setRGB(0, 0, 0);
-        File imageFile = new File(fileName);
-        ImageIO.write(image, "png", imageFile);
+        writeImageAtomically(image, "png", new File(fileName));
     }
 
     private BufferedImage generateImage(List<Entity> onLights, String name) throws IOException, InterruptedException {
@@ -1247,14 +1697,16 @@ public class Controller {
 
         if (stopRequested || Thread.interrupted())
             throw new InterruptedException();
-        if (canReuseImage(new File(fileName))) {
-            propertyChangeSupport.firePropertyChange(Property.COMPLETED_RENDERS.name(), numberOfCompletedRenders, ++numberOfCompletedRenders);
-            return ImageIO.read(Files.newInputStream(Paths.get(fileName)));
+        if (canReuseImage(new File(fileName), renderReuseValidSince)) {
+            BufferedImage existing = readReusableImage(new File(fileName));
+            if (existing != null) {
+                propertyChangeSupport.firePropertyChange(Property.COMPLETED_RENDERS.name(), numberOfCompletedRenders, ++numberOfCompletedRenders);
+                return existing;
+            }
         }
         prepareScene(onLights);
         BufferedImage image = renderScene();
-        File imageFile = new File(fileName);
-        ImageIO.write(image, "png", imageFile);
+        writeImageAtomically(image, "png", new File(fileName));
         propertyChangeSupport.firePropertyChange(Property.COMPLETED_RENDERS.name(), numberOfCompletedRenders, ++numberOfCompletedRenders);
         return image;
     }
@@ -1293,12 +1745,14 @@ public class Controller {
         String imageExtension = createOverlayImage ? "png" : getFloorplanImageExtention();
         File floorPlanFile = new File(outputFloorplanDirectoryName + File.separator + name + "." + imageExtension);
 
-        if (canReuseImage(floorPlanFile)) {
-            return ImageIO.read(floorPlanFile);
+        if (canReuseImage(floorPlanFile, floorplanReuseValidSince)) {
+            BufferedImage existing = readReusableImage(floorPlanFile);
+            if (existing != null)
+                return existing;
         }
 
         if (!createOverlayImage) {
-            ImageIO.write(image, imageExtension, floorPlanFile);
+            writeImageAtomically(image, imageExtension, floorPlanFile);
             return image;
         }
 
@@ -1311,7 +1765,7 @@ public class Controller {
             }
         }
 
-        ImageIO.write(overlay, "png", floorPlanFile);
+        writeImageAtomically(overlay, "png", floorPlanFile);
         return overlay;
     }
 
@@ -1325,8 +1779,11 @@ public class Controller {
 
     private BufferedImage generateRedTintedImage(BufferedImage image, String imageName) throws IOException {
         File redTintedFile = new File(outputFloorplanDirectoryName + File.separator + imageName + ".red.png");
-        if (canReuseImage(redTintedFile))
-            return ImageIO.read(redTintedFile);
+        if (canReuseImage(redTintedFile, floorplanReuseValidSince)) {
+            BufferedImage existing = readReusableImage(redTintedFile);
+            if (existing != null)
+                return existing;
+        }
         BufferedImage tintedImage = new BufferedImage(image.getWidth(), image.getHeight(), BufferedImage.TYPE_INT_ARGB);
 
         for(int x = 0; x < image.getWidth(); x++) {
@@ -1341,7 +1798,7 @@ public class Controller {
             }
         }
 
-        ImageIO.write(tintedImage, "png", redTintedFile);
+        writeImageAtomically(tintedImage, "png", redTintedFile);
         return tintedImage;
     }
 

@@ -79,7 +79,6 @@ import com.eteks.sweethome3d.swing.AutoCommitSpinner;
 import com.eteks.sweethome3d.swing.FileContentManager;
 import com.eteks.sweethome3d.swing.ResourceAction;
 import com.eteks.sweethome3d.swing.SwingTools;
-import com.eteks.sweethome3d.tools.OperatingSystem;
 import com.eteks.sweethome3d.viewcontroller.ContentManager;
 import com.eteks.sweethome3d.viewcontroller.DialogView;
 import com.eteks.sweethome3d.viewcontroller.View;
@@ -137,6 +136,12 @@ public class Panel extends JPanel implements DialogView {
     private JLabel haLastFetchedLabel;
     private JButton haLoginButton;
     private JLabel haTokenStatusLabel;
+    /* Bumped on every token status change (EDT only) so stale background check results are ignored. */
+    private int tokenCheckGeneration;
+    /* True while the token field is filled from code (e.g. after OAuth login), so its
+     * DocumentListener doesn't write the intermediate empty value (setText = remove + insert)
+     * or the same token a second time back into the controller/settings. */
+    private boolean updatingTokenFieldFromCode = false;
     private JButton fetchEntitiesButton;
     private JButton showEntitiesButton;
     private JCheckBox useExistingRendersCheckbox;
@@ -771,6 +776,8 @@ public class Panel extends JPanel implements DialogView {
         haApiTokenTextField.getDocument().addDocumentListener(new SimpleDocumentListener() {
             @Override
             public void executeUpdate(DocumentEvent e) {
+                if (updatingTokenFieldFromCode)
+                    return;
                 controller.setHaApiToken(new String(haApiTokenTextField.getPassword()).trim());
                 updateTokenStatusLabel();
             }
@@ -789,6 +796,8 @@ public class Panel extends JPanel implements DialogView {
                             EventQueue.invokeLater(() -> {
                                 haLoginButton.setEnabled(true);
                                 haLoginButton.setText(resource.getString("HomeAssistantFloorPlan.Panel.haLoginButton.text"));
+                                /* The controller already stored the new token; only mirror it in the field. */
+                                setTokenFieldFromController();
                                 updateTokenStatusLabel();
                                 triggerFetchEntities(true);
                             });
@@ -939,7 +948,6 @@ public class Panel extends JPanel implements DialogView {
     }
 
     private void layoutComponents() {
-        int labelAlignment = OperatingSystem.isMacOSX() ? JLabel.TRAILING : JLabel.LEADING;
         int standardGap = Math.round(2 * SwingTools.getResolutionScale());
         Insets insets = new Insets(0, standardGap, 0, standardGap);
         int currentGridYIndex = 0;
@@ -1441,12 +1449,6 @@ public class Panel extends JPanel implements DialogView {
         return root;
     }
 
-    private java.util.Set<String> enabledDomains(java.util.Map<String, javax.swing.JCheckBox> checkboxes) {
-        java.util.Set<String> s = new java.util.HashSet<>();
-        checkboxes.forEach((d, cb) -> { if (cb.isSelected()) s.add(d); });
-        return s;
-    }
-
     private int countLeaves(DefaultMutableTreeNode node) {
         if (node.isLeaf()) return 1;
         int count = 0;
@@ -1703,12 +1705,24 @@ public class Panel extends JPanel implements DialogView {
         }
     }
 
+    /* Shows the controller's current token in the token field without triggering the
+     * field's DocumentListener. Must be called on the EDT. */
+    private void setTokenFieldFromController() {
+        updatingTokenFieldFromCode = true;
+        try {
+            haApiTokenTextField.setText(controller.getHaApiToken());
+        } finally {
+            updatingTokenFieldFromCode = false;
+        }
+    }
+
     private void updateTokenStatusLabel() {
+        tokenCheckGeneration++;
         String token = controller.getHaApiToken();
         if (token != null && !token.isEmpty()) {
-            haTokenStatusLabel.setText("<html><font color='green'>&#9679; Connected</font></html>");
+            setTokenStatusConnected();
         } else {
-            haTokenStatusLabel.setText("<html><font color='gray'>&#9679; Not logged in</font></html>");
+            setTokenStatus("gray", "HomeAssistantFloorPlan.Panel.haTokenStatus.notLoggedIn.text");
         }
     }
 
@@ -1719,24 +1733,53 @@ public class Panel extends JPanel implements DialogView {
         String token = controller.getHaApiToken();
         if (token == null || token.isEmpty())
             return;
-        haTokenStatusLabel.setText("<html><font color='gray'>&#9679; Checking...</font></html>");
+        setTokenStatus("gray", "HomeAssistantFloorPlan.Panel.haTokenStatus.checking.text");
+        checkTokenStatusInBackground();
+    }
+
+    /* Runs Controller.checkHaApiToken() (network, blocking) off the EDT and shows the result.
+     * A result is dropped if the token was edited meanwhile (generation changed). EDT only. */
+    private void checkTokenStatusInBackground() {
+        final int generation = ++tokenCheckGeneration;
         new Thread(() -> {
-            boolean valid = controller.isHaApiTokenValid();
+            Controller.HaTokenStatus status = controller.checkHaApiToken();
             EventQueue.invokeLater(() -> {
-                if (valid)
-                    setTokenStatusConnected();
-                else
-                    setTokenStatusExpired();
+                if (generation == tokenCheckGeneration)
+                    showTokenStatus(status);
             });
-        }).start();
+        }, "HA token check").start();
+    }
+
+    private void showTokenStatus(Controller.HaTokenStatus status) {
+        switch (status) {
+            case OK:
+                setTokenStatusConnected();
+                break;
+            case UNAUTHORIZED:
+                setTokenStatusExpired();
+                break;
+            default:
+                setTokenStatusUnreachable();
+                break;
+        }
+    }
+
+    private void setTokenStatus(String color, String key) {
+        haTokenStatusLabel.setText("<html><font color='" + color + "'>&#9679; "
+            + resource.getString(key) + "</font></html>");
     }
 
     private void setTokenStatusConnected() {
-        haTokenStatusLabel.setText("<html><font color='green'>&#9679; Connected</font></html>");
+        setTokenStatus("green", "HomeAssistantFloorPlan.Panel.haTokenStatus.connected.text");
     }
 
     private void setTokenStatusExpired() {
-        haTokenStatusLabel.setText("<html><font color='#CC0000'>&#9679; Login expired - please log in again</font></html>");
+        setTokenStatus("#CC0000", "HomeAssistantFloorPlan.Panel.haTokenStatus.expired.text");
+    }
+
+    /* HA down / DNS / timeout / 5xx: says nothing about the token, so no "log in again". */
+    private void setTokenStatusUnreachable() {
+        setTokenStatus("#CC7700", "HomeAssistantFloorPlan.Panel.haTokenStatus.unreachable.text");
     }
 
     private void triggerFetchEntities(boolean showListAfter) {
@@ -1750,10 +1793,13 @@ public class Panel extends JPanel implements DialogView {
                     fetchEntitiesButton.setText(resource.getString("HomeAssistantFloorPlan.Panel.fetchEntitiesButton.text"));
                     showEntitiesButton.setEnabled(true);
                     haEntityCountLabel.setText(entities.size() + " entities, " + controller.getLastDeviceCount() + " devices");
+                    /* R-5: device list state ("loaded", "cached this session", error) as tooltip */
+                    haEntityCountLabel.setToolTipText(controller.getDeviceFetchStatus());
                     updateLastFetchedLabel();
                     checkEntities();
                     /* A fetch that actually returned entities is the strongest possible proof
                      * the token is valid right now - no need to wait for the next dialog open. */
+                    tokenCheckGeneration++;
                     setTokenStatusConnected();
                     if (controller.getLastDeviceFetchWarning() != null)
                         JOptionPane.showMessageDialog(Panel.this,
@@ -1766,11 +1812,10 @@ public class Panel extends JPanel implements DialogView {
             } catch (Exception ex) {
                 EventQueue.invokeLater(() -> {
                     fetchEntitiesButton.setEnabled(true);
-                    /* HTTP 401 specifically means the token was rejected - anything else
-                     * (timeout, DNS, 5xx, ...) isn't necessarily an auth problem, so the
-                     * status is left alone rather than falsely claiming "expired". */
-                    if (ex.getMessage() != null && ex.getMessage().contains("401"))
-                        setTokenStatusExpired();
+                    /* R-3: don't guess from the message text - ask HA in the background whether
+                     * the token was rejected (401/403) or HA just isn't reachable. */
+                    setTokenStatus("gray", "HomeAssistantFloorPlan.Panel.haTokenStatus.checking.text");
+                    checkTokenStatusInBackground();
                     fetchEntitiesButton.setText(resource.getString("HomeAssistantFloorPlan.Panel.fetchEntitiesButton.text"));
                     JOptionPane.showMessageDialog(Panel.this,
                         resource.getString("HomeAssistantFloorPlan.Panel.error.fetchFailed.text") + "\n" + ex.getMessage(),
@@ -1819,11 +1864,14 @@ public class Panel extends JPanel implements DialogView {
         /* Makes the automatic re-render detection visible: otherwise a run that silently
          * reuses existing images (because nothing render-affecting changed) looks identical
          * to one that doesn't, from the user's point of view. */
-        JLabel rerenderStatusLabel = new JLabel(
-            controller.hasRenderAffectingChanges()
-                ? "Re-rendering images (camera, lights, resolution, or visibility conditions changed)"
-                : "Reusing existing renders (nothing render-affecting changed since last run)",
-            JLabel.CENTER);
+        String rerenderStatusText;
+        if (!controller.getUserExistingRenders())
+            rerenderStatusText = resource.getString("HomeAssistantFloorPlan.Panel.renderStatus.allImages.text");
+        else if (controller.hasRenderAffectingChanges())
+            rerenderStatusText = resource.getString("HomeAssistantFloorPlan.Panel.renderStatus.rerendering.text");
+        else
+            rerenderStatusText = resource.getString("HomeAssistantFloorPlan.Panel.renderStatus.reusing.text");
+        JLabel rerenderStatusLabel = new JLabel(rerenderStatusText, JLabel.CENTER);
         rerenderStatusLabel.setFont(rerenderStatusLabel.getFont().deriveFont(java.awt.Font.ITALIC));
 
         JProgressBar winProgress = new JProgressBar() {

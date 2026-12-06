@@ -13,7 +13,9 @@ nimmt es die Öffnung des Türblatts wieder heraus (es entfernt die Modell-Trans
 
 > Hinweis: Im deutschen Katalog heißt „Front door“ **Vordertür** (nicht „Haustür“) und „Rounded door“
 > **Abgerundete Tür**. „Schiebetür“ (`eTeks#slidingDoors`) liegt unter *Schlafzimmer*. Das ist eine
-> Schranktür und keine Tür, die eine Wand ausschneidet. Für Zimmertüren nicht verwenden.
+> Schranktür und keine Tür, die eine Wand ausschneidet (im Katalog kein Tür/Fenster-Objekt). Für Zimmertüren
+> nicht verwenden. Ohne bewegliche Teile und darum auch nicht geeignet: „Türrahmen“, „Garagentor“,
+> „Fenster (nicht zu öffnen)“.
 
 ---
 

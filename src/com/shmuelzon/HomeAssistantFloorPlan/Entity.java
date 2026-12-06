@@ -103,6 +103,9 @@ public class Entity implements Comparable<Entity> {
     private Map<HomePieceOfFurniture, Point3f> initialLocation;
     private Map<HomePieceOfFurniture, Point3f> initialSize;
     private Map<HomePieceOfFurniture, Transformation[] > initialTransformations;
+    /* True while setDoorOrWindowState(false) has replaced the pieces' transformations for a
+     * render scene; the live pieces then don't show the user's original state any more. */
+    private boolean closedForRender;
 
     private Settings settings;
     private boolean isUserDefinedPosition;
@@ -557,11 +560,19 @@ public class Entity implements Comparable<Entity> {
             if (OPEN_MODELLED_CATALOG_IDS.contains(piece.getCatalogId()))
                 return false;
         }
-        for (Transformation [] transformations : initialTransformations.values()) {
+        for (HomePieceOfFurniture piece : piecesOfFurniture) {
+            /* Live state (the user may have edited the model since the dialog opened), except while
+             * this plugin has closed the piece for a render: then judge the saved original state. */
+            Transformation [] transformations = closedForRender
+                ? initialTransformations.get(piece) : piece.getModelTransformations();
             if (transformations != null && transformations.length > 0)
                 return true;
         }
         return false;
+    }
+
+    public boolean isClosedForRender() {
+        return closedForRender;
     }
 
     public void setDoorOrWindowState(boolean open) {
@@ -569,10 +580,20 @@ public class Entity implements Comparable<Entity> {
             return;
 
         if (!open) {
+            /* Already closed by a previous scene */
+            if (closedForRender)
+                return;
+            /* Pieces are in the user's state right now: take it as the original to restore */
+            saveInitialDoorOrWindowState();
+            closedForRender = true;
             for (HomePieceOfFurniture piece : initialTransformations.keySet())
                 closeDoorOrWindow(piece);
             return;
         }
+
+        /* Not closed by us: the live pieces already are the original, nothing to restore */
+        if (!closedForRender)
+            return;
 
         for (HomePieceOfFurniture piece : initialTransformations.keySet()) {
             piece.setX(initialLocation.get(piece).getX());
@@ -585,6 +606,7 @@ public class Entity implements Comparable<Entity> {
 
             piece.setModelTransformations(initialTransformations.get(piece));
         }
+        closedForRender = false;
     }
 
     public void restoreConfiguration() {
@@ -838,7 +860,8 @@ public class Entity implements Comparable<Entity> {
     }
 
     private void saveInitialDoorOrWindowState() {
-        if (!isDoorOrWindow)
+        /* While closed for a render the live pieces are not the original: keep the saved state */
+        if (!isDoorOrWindow || closedForRender)
             return;
 
         for (HomePieceOfFurniture piece : piecesOfFurniture) {
@@ -983,7 +1006,9 @@ public class Entity implements Comparable<Entity> {
     }
 
     private void closeDoorOrWindow(HomePieceOfFurniture piece) {
-        if (piece.getModelTransformations() == null) {
+        /* Nothing to undo, or no model to load */
+        if (piece.getModelTransformations() == null || piece.getModelTransformations().length == 0
+                || piece.getModel() == null) {
             return;
         }
 

@@ -112,7 +112,7 @@ When rendering starts, a **live preview window** opens showing the current image
 | Is RGB(W)/dimmable | Lights only | Sync light color and brightness from HA (requires [config-template-card](https://github.com/iantrich/config-template-card), CSS mode only) |
 
   :clipboard: **Note for doors/windows:** Whatever you set up in SH3D is rendered as the **open** state. The plugin renders the **closed** state on its own by removing the opening.
-  1. Pick a door/window from the catalog that comes **closed** and has a movable leaf, e.g. *Door*, *Front door*, *Rounded door*, *Sliding doors*, *Window* or *Double window*. Don't use *Open door*: it is modelled open, so its "closed" image looks open too. Models without movable parts (*Door frame*, *Garage door*, *Fixed window*, …) can't be opened at all.
+  1. Pick a model from the *Doors and windows* catalog category that comes **closed** and has a movable leaf, e.g. *Door*, *Front door*, *Rounded door*, *Window*, *Double window*, *French window* or *Slider window* (German catalog: *Tür*, *Vordertür*, *Abgerundete Tür*, *Fenster*, *Doppelfenster*, *Französisches Fenster*, *Schiebefenster*). Don't use *Open door* (*Geöffnete Tür*): it is modelled open, so its "closed" image looks open too. Models without movable parts (*Door frame*, *Garage door*, *Fixed window*, …) can't be opened at all. *Sliding doors* (*Schiebetür*, category *Bedroom*) is a wardrobe door, not a door/window, and doesn't work either.
   2. Name it after the HA entity and open the leaf: **Modify furniture → Modify openings…**, drag the leaf open (about 70–90° reads well from above), then save.
   3. In the entity options set **Open door/window** to `State is...` with the **raw HA state**, not the translated label.
 
