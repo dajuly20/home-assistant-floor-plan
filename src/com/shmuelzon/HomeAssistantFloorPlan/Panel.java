@@ -65,7 +65,6 @@ import javax.swing.border.LineBorder;
 import javax.swing.event.ChangeEvent;
 import javax.swing.event.ChangeListener;
 import javax.swing.event.DocumentEvent;
-import javax.swing.plaf.basic.BasicTreeUI;
 import javax.swing.text.DateFormatter;
 import javax.swing.tree.DefaultTreeModel;
 import javax.swing.tree.DefaultMutableTreeNode;
@@ -178,6 +177,8 @@ public class Panel extends JPanel implements DialogView {
                 attributes.add(resource.getString("HomeAssistantFloorPlan.Panel.attributes.displayByState.text"));
             if (entity.getOpenFurnitureCondition() != Entity.OpenFurnitureCondition.ALWAYS)
                 attributes.add(resource.getString("HomeAssistantFloorPlan.Panel.attributes.openByState.text"));
+            if (entity.getOpenFurnitureCondition() != Entity.OpenFurnitureCondition.ALWAYS && !entity.canBeClosed())
+                attributes.add(resource.getString("HomeAssistantFloorPlan.Panel.attributes.notClosable.text"));
 
             return attributes;
         }

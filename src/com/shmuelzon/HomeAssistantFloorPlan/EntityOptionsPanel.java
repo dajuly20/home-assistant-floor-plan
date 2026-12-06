@@ -91,6 +91,7 @@ public class EntityOptionsPanel extends JPanel {
     private JLabel openFurnitureConditionLabel;
     private JComboBox<Entity.OpenFurnitureCondition> openFurnitureConditionComboBox;
     private JTextField openFurnitureConditionValueTextField;
+    private JLabel openFurnitureNotClosableWarningLabel;
     private JButton closeButton;
     private JButton resetToDefaultsButton;
     private ResourceBundle resource;
@@ -515,6 +516,9 @@ public class EntityOptionsPanel extends JPanel {
                 markModified();
             }
         });
+        openFurnitureNotClosableWarningLabel = new JLabel(
+            "<html><div style='width:330px'>" + resource.getString("HomeAssistantFloorPlan.Panel.openFurnitureNotClosableWarning.text") + "</div></html>");
+        openFurnitureNotClosableWarningLabel.setForeground(new Color(0xB0, 0x50, 0x00));
         openFurnitureConditionValueTextField = new JTextField(10);
         openFurnitureConditionValueTextField.setText(entity.getOpenFurnitureConditionValue());
         openFurnitureConditionValueTextField.getDocument().addDocumentListener(new SimpleDocumentListener() {
@@ -761,6 +765,10 @@ public class EntityOptionsPanel extends JPanel {
             3, currentGridYIndex, 2, 1, 0, 0, GridBagConstraints.LINE_START,
             GridBagConstraints.HORIZONTAL, insets, 0, 0));
         currentGridYIndex++;
+        add(openFurnitureNotClosableWarningLabel, new GridBagConstraints(
+            0, currentGridYIndex, 5, 1, 0, 0, GridBagConstraints.LINE_START,
+            GridBagConstraints.HORIZONTAL, insets, 0, 0));
+        currentGridYIndex++;
     }
 
     private void layoutNonLightSpecificComponents(int labelAlignment, Insets insets, int currentGridYIndex) {
@@ -869,6 +877,8 @@ public class EntityOptionsPanel extends JPanel {
         holdActionValueTextField.setVisible((Entity.Action)holdActionComboBox.getSelectedItem() == Entity.Action.NAVIGATE);
         displayFurnitureConditionValueTextField.setVisible((Entity.DisplayFurnitureCondition)displayFurnitureConditionComboBox.getSelectedItem() != Entity.DisplayFurnitureCondition.ALWAYS);
         openFurnitureConditionValueTextField.setVisible((Entity.OpenFurnitureCondition)openFurnitureConditionComboBox.getSelectedItem() != Entity.OpenFurnitureCondition.ALWAYS);
+        openFurnitureNotClosableWarningLabel.setVisible(entity.getIsDoorOrWindow() && !entity.canBeClosed()
+            && (Entity.OpenFurnitureCondition)openFurnitureConditionComboBox.getSelectedItem() != Entity.OpenFurnitureCondition.ALWAYS);
 
         SwingUtilities.getWindowAncestor(this).pack();
     }

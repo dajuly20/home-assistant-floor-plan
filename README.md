@@ -111,7 +111,14 @@ When rendering starts, a **live preview window** opens showing the current image
 | Always on | Lights only | Remove the light's icon and keep it always rendered as on |
 | Is RGB(W)/dimmable | Lights only | Sync light color and brightness from HA (requires [config-template-card](https://github.com/iantrich/config-template-card), CSS mode only) |
 
-  :clipboard: **Note for doors/windows:** The default state of the model in SH3D should be **closed**. Then modify the opening to how you want it to look when open.
+  :clipboard: **Note for doors/windows:** Whatever you set up in SH3D is rendered as the **open** state. The plugin renders the **closed** state on its own by removing the opening.
+  1. Pick a door/window from the catalog that comes **closed** and has a movable leaf, e.g. *Door*, *Front door*, *Rounded door*, *Sliding doors*, *Window* or *Double window*. Don't use *Open door*: it is modelled open, so its "closed" image looks open too. Models without movable parts (*Door frame*, *Garage door*, *Fixed window*, …) can't be opened at all.
+  2. Name it after the HA entity and open the leaf: **Modify furniture → Modify openings…**, drag the leaf open (about 70–90° reads well from above), then save.
+  3. In the entity options set **Open door/window** to `State is...` with the **raw HA state**, not the translated label.
+
+  Example: a reed contact `binary_sensor.reed_bedroom_door_contact` reports `on` while the door is open, so use `State is...` → `on`. For a `cover` use `open`.
+
+  The options dialog and the entity tree show a :warning: warning when the model can't be closed (no movable parts, leaf never opened, or an *Open door* model). Otherwise both images come out identical. Every door/window with an open condition doubles the number of renders.
 
   :warning: **Note for RGB/dimmable lights:** Only supported in CSS rendering mode.
 

@@ -17,7 +17,12 @@ PLUGIN=HomeAssistantFloorPlanPlugin-$(VERSION).sh3p
 DOCKER_CMD :=
 ifeq ($(wildcard /.dockerenv),)
 ifneq ($(shell which docker),)
-  DOCKER_CMD := docker run $(if $(TERM),-it )--rm --user $(shell id -u):$(shell id -g) --volume $(PWD):$(PWD) --workdir $(PWD) eclipse-temurin:8-noble
+  # Use the current Docker context if its daemon answers; otherwise fall back to the
+  # "default" context (e.g. Docker Desktop selected but not running / broken).
+  DOCKER_BIN := $(shell docker info >/dev/null 2>&1 && echo docker || (docker --context default info >/dev/null 2>&1 && echo "docker --context default"))
+  ifneq ($(DOCKER_BIN),)
+    DOCKER_CMD := $(DOCKER_BIN) run $(if $(TERM),-it )--rm --user $(shell id -u):$(shell id -g) --volume $(PWD):$(PWD) --workdir $(PWD) eclipse-temurin:8-noble
+  endif
 endif
 endif
 
@@ -82,6 +87,25 @@ uninstall:
 
 test: install
 	$(Q)java -jar $(SWEET_HOME_JAR)
+
+# Headless smoke test (no GUI, no rendering). Test classes go to build-test/, never into
+# build/ or the .sh3p. Without SH3D an in-memory fixture is used; with SH3D=<file> that file
+# is first copied to build-test/input.sh3d (inside the Docker volume) and only the copy is read.
+TEST_SRCS=$(wildcard test/com/shmuelzon/HomeAssistantFloorPlan/*.java)
+SH3D ?=
+CHECK_JAVA_OPTS ?= -Xmx2g
+
+check: $(OBJS) $(TEST_SRCS)
+	$(Q)rm -rf build-test && mkdir -p build-test
+	$(call exec,JAVAC,build-test,$(DOCKER_CMD) javac -classpath "dl/*:build" -target 1.8 -source 1.8 -Xlint:-options -d build-test $(TEST_SRCS))
+ifneq ($(SH3D),)
+	$(Q)cp "$(SH3D)" build-test/input.sh3d
+	$(Q)$(DOCKER_CMD) java -Djava.awt.headless=true $(CHECK_JAVA_OPTS) -classpath "dl/*:build:build-test" com.shmuelzon.HomeAssistantFloorPlan.SmokeTest build-test/input.sh3d
+else
+	$(Q)$(DOCKER_CMD) java -Djava.awt.headless=true $(CHECK_JAVA_OPTS) -classpath "dl/*:build:build-test" com.shmuelzon.HomeAssistantFloorPlan.SmokeTest
+endif
+
+.PHONY: check
 
 .DEFAULT_GOAL:=build
 .PHONY:=build clean distclean install uninstall test

@@ -13,3 +13,6 @@ tags
 # IDE
 .vscode/
 .claude/
+
+# Smoke test output (make check)
+build-test/

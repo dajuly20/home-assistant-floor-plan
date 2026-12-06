@@ -97,6 +97,9 @@ public class Entity implements Comparable<Entity> {
     private String openFurnitureConditionValue;
     private Map<HomeLight, Float> initialPower;
     private boolean isDoorOrWindow;
+    /* Catalog models whose geometry is already open: undoing transformations can't close them */
+    private static final java.util.Set<String> OPEN_MODELLED_CATALOG_IDS =
+        new java.util.HashSet<>(java.util.Arrays.asList("eTeks#openDoor"));
     private Map<HomePieceOfFurniture, Point3f> initialLocation;
     private Map<HomePieceOfFurniture, Point3f> initialSize;
     private Map<HomePieceOfFurniture, Transformation[] > initialTransformations;
@@ -533,6 +536,26 @@ public class Entity implements Comparable<Entity> {
 
         for (Map.Entry<HomeLight, Float> entry : initialPower.entrySet())
             entry.getKey().setPower(on ? entry.getValue() : 0);
+    }
+
+    /**
+     * True when this door/window can be rendered closed: the plugin closes it by
+     * undoing the piece's 3D-model transformations (leaf opened on its hinge in
+     * SH3D via "Modify 3D model"). Without transformations, or with a model that
+     * is modelled open (catalog "Open door"), open and closed renders are identical.
+     */
+    public boolean canBeClosed() {
+        if (!isDoorOrWindow)
+            return false;
+        for (HomePieceOfFurniture piece : piecesOfFurniture) {
+            if (OPEN_MODELLED_CATALOG_IDS.contains(piece.getCatalogId()))
+                return false;
+        }
+        for (Transformation [] transformations : initialTransformations.values()) {
+            if (transformations != null && transformations.length > 0)
+                return true;
+        }
+        return false;
     }
 
     public void setDoorOrWindowState(boolean open) {
