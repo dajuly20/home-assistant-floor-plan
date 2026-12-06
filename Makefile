@@ -85,8 +85,21 @@ install: $(PLUGIN)
 uninstall:
 	$(call exec,UNINSTALL,$(PLUGIN),rm -f ~/.eteks/sweethome3d/plugins/$(PLUGIN))
 
+# Sweet Home 3D 7.5 itself crashes on start with Java 27 (NPE in SwingTools.updateComponentDefaults,
+# before any plugin is loaded); tested fine with Java 21. Pick the first Java with major version
+# <= TEST_JAVA_MAX instead of whatever `java` is first in PATH (VS Code puts its "latest" JDK there).
+# Override with `make test TEST_JAVA=/path/to/java`.
+TEST_JAVA_MAX ?= 21
+TEST_JAVA_CANDIDATES = java $(wildcard /usr/lib/jvm/java-21-openjdk*/bin/java /usr/lib/jvm/java-17-openjdk*/bin/java /usr/lib/jvm/java-11-openjdk*/bin/java /usr/lib/jvm/java-8-openjdk*/bin/java /usr/lib/jvm/temurin-*/bin/java)
+TEST_JAVA ?= $(shell for j in $(TEST_JAVA_CANDIDATES); do \
+	v=$$($$j -version 2>&1 | sed -n '1s/.*version "\([0-9]*\)\.\{0,1\}\([0-9]*\).*/\1 \2/p'); \
+	set -- $$v; m=$$1; [ "$$m" = 1 ] && m=$$2; \
+	[ -n "$$m" ] && [ "$$m" -le $(TEST_JAVA_MAX) ] && { command -v $$j; break; }; done)
+
 test: install
-	$(Q)java -jar $(SWEET_HOME_JAR)
+	$(Q)if [ -z "$(TEST_JAVA)" ]; then echo "No Java <= $(TEST_JAVA_MAX) found (Sweet Home 3D $(SWEET_HOME_VERSION) crashes on newer ones). Install e.g. openjdk-21-jre or pass TEST_JAVA=/path/to/java"; exit 1; fi
+	@echo "RUN	$(TEST_JAVA) -jar $(SWEET_HOME_JAR)"
+	$(Q)$(TEST_JAVA) -jar $(SWEET_HOME_JAR)
 
 # Headless smoke test (no GUI, no rendering). Test classes go to build-test/, never into
 # build/ or the .sh3p. Without SH3D an in-memory fixture is used; with SH3D=<file> that file

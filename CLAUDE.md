@@ -13,7 +13,7 @@ Fork of shmuelzon/home-assistant-floor-plan with extra HA-API integration featur
 make              # Build → HomeAssistantFloorPlanPlugin-<git describe>.sh3p
 make V=1          # Verbose (show the real javac/jar commands)
 make install      # Copy .sh3p to ~/.eteks/sweethome3d/plugins/ (removes older versions first)
-make test         # install + launch SH3D (java -jar dl/SweetHome3D-7.5.jar) for manual testing
+make test         # install + launch SH3D 7.5 with a Java <= 21 (it crashes on Java 27; override TEST_JAVA=…)
 make clean        # Remove build/ and *.sh3p
 make distclean    # clean + remove dl/
 ```
