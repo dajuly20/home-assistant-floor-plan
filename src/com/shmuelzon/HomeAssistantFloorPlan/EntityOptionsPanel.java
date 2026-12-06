@@ -800,7 +800,9 @@ public class EntityOptionsPanel extends JPanel {
                     List<String> ids = get();
                     if (ids.isEmpty()) {
                         JOptionPane.showMessageDialog(EntityOptionsPanel.this,
-                            resource.getString("HomeAssistantFloorPlan.Panel.loadDeviceEntitiesButton.empty.text"));
+                            "<html><body style='width: 360px'>" + String.format(
+                                resource.getString("HomeAssistantFloorPlan.Panel.loadDeviceEntitiesButton.empty.text"),
+                                deviceReference.replace("&", "&amp;").replace("<", "&lt;")));
                         return;
                     }
                     selectedEntitiesTextField.setText(String.join(", ", ids));
@@ -848,11 +850,14 @@ public class EntityOptionsPanel extends JPanel {
         removeAll();
         createComponents();
         layoutComponents();
+        /* Same post-build steps as the constructor/displayView(): fresh components start with
+         * every row visible and black labels. markModified() only reads the entity (label
+         * colors), and showHideComponents() only toggles visibility - neither calls a setter,
+         * so the reset stays clean. showHideComponents() also packs the window. */
+        markModified();
+        showHideComponents();
         revalidate();
         repaint();
-        Window window = SwingUtilities.getWindowAncestor(this);
-        if (window != null)
-            window.pack();
     }
 
     private void showHideComponents() {
@@ -880,7 +885,9 @@ public class EntityOptionsPanel extends JPanel {
         openFurnitureNotClosableWarningLabel.setVisible(entity.getIsDoorOrWindow() && !entity.canBeClosed()
             && (Entity.OpenFurnitureCondition)openFurnitureConditionComboBox.getSelectedItem() != Entity.OpenFurnitureCondition.ALWAYS);
 
-        SwingUtilities.getWindowAncestor(this).pack();
+        Window window = SwingUtilities.getWindowAncestor(this);
+        if (window != null)
+            window.pack();
     }
 
     public void displayView(Component parentComponent) {

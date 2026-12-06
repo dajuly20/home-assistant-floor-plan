@@ -223,6 +223,12 @@ public class Entity implements Comparable<Entity> {
         return settings.get(name + "." + SETTING_NAME_SELECTED_ENTITIES) != null;
     }
 
+    /* A device group has no state of its own: without entity ids in the Entities field
+     * (typed or via "Load from HA") it renders nothing, so the UI and YAML flag it. */
+    public boolean isDeviceGroupWithoutEntities() {
+        return isDeviceGroup() && parseEntityTokens(selectedEntities).isEmpty();
+    }
+
     public DisplayCondition getDisplayCondition() {
         return displayCondition;
     }
@@ -632,7 +638,11 @@ public class Entity implements Comparable<Entity> {
         if (deviceGroup) {
             List<String[]> lines = parseEntityTokens(selectedEntities);
             if (lines.isEmpty())
-                return "";
+                /* No HA call while generating YAML, and the cached device list has no
+                 * device -> entity mapping, so there is nothing to fall back to: leave a
+                 * visible hint instead of dropping the marker silently. */
+                return String.format("  # %s: no entities selected (plugin: entity options -> Entities / \"Load from HA\"), not shown\n",
+                    name.replaceAll("[\\r\\n]", " "));
             conditionEntity = lines.get(0)[0];
             yaml = buildOvalYaml(lines);
         } else if (combineIntoOneOval) {
@@ -641,15 +651,19 @@ public class Entity implements Comparable<Entity> {
              * than this marker's own, while tap/hold actions and the display condition above
              * still apply to this marker's own entity (conditionEntity stays == name). */
             List<String[]> lines = new ArrayList<>();
-            lines.add(attribute.contains("|") ? parseEntityTokens(attribute).get(0) : new String[] {name, attribute});
+            lines.add(primaryAttributeLine());
             lines.addAll(parseEntityTokens(additionalEntities));
             yaml = buildOvalYaml(lines);
         } else {
             String additionalYaml = "";
             if (displayType == DisplayType.ICON && ! iconOverride.isEmpty())
                 additionalYaml = String.format("    icon: %s\n", iconOverride);
-            if (displayType == DisplayType.LABEL && !attribute.isEmpty())
-                additionalYaml = String.format("    attribute: %s\n", attribute);
+            /* A leading "|" ("|current_temperature") means "this marker's own entity"; emitting
+             * it verbatim would turn the value into a YAML block scalar. */
+            String[] primary = primaryAttributeLine();
+            String ownAttribute = primary[0].equals(name) ? primary[1] : attribute;
+            if (displayType == DisplayType.LABEL && !ownAttribute.isEmpty())
+                additionalYaml = String.format("    attribute: %s\n", ownAttribute);
             if (name.startsWith("person.")) {
                 StringBuilder initials = new StringBuilder();
                 for (String word : title.split("\\s+"))
@@ -678,6 +692,20 @@ public class Entity implements Comparable<Entity> {
             "%s",
             conditionEntity, state_condition, yaml.replaceAll(".*\\R", "    $0")
         );
+    }
+
+    /* The Attribute field as an [entityId, attribute] line: "attr" and "|attr" both refer to
+     * this marker's own entity, "entity_id|attr" to another one. Never throws: a token without
+     * an entity id (leading "|") is dropped by parseEntityTokens, so fall back to our own name. */
+    private String[] primaryAttributeLine() {
+        if (attribute == null || attribute.isEmpty())
+            return new String[] {name, ""};
+        if (!attribute.contains("|"))
+            return new String[] {name, attribute};
+        List<String[]> tokens = parseEntityTokens(attribute);
+        if (!tokens.isEmpty())
+            return tokens.get(0);
+        return new String[] {name, attribute.substring(attribute.indexOf('|') + 1).trim()};
     }
 
     /* Parses a comma-separated list of "entity_id" or "entity_id|attribute" tokens. */

@@ -179,6 +179,8 @@ public class Panel extends JPanel implements DialogView {
                 attributes.add(resource.getString("HomeAssistantFloorPlan.Panel.attributes.openByState.text"));
             if (entity.getOpenFurnitureCondition() != Entity.OpenFurnitureCondition.ALWAYS && !entity.canBeClosed())
                 attributes.add(resource.getString("HomeAssistantFloorPlan.Panel.attributes.notClosable.text"));
+            if (entity.isDeviceGroupWithoutEntities())
+                attributes.add(resource.getString("HomeAssistantFloorPlan.Panel.attributes.noEntitiesSelected.text"));
 
             return attributes;
         }
@@ -1792,6 +1794,16 @@ public class Panel extends JPanel implements DialogView {
     private void openEntityOptionsPanel(Entity entity) {
         EntityOptionsPanel entityOptionsPanel = new EntityOptionsPanel(preferences, entity, controller);
         entityOptionsPanel.displayView(this);
+        /* modal: the dialog is closed here. Labels like "no entities selected" may have changed. */
+        refreshTreeLabels(detectedLightsTree);
+    }
+
+    /* Re-measures every node label without rebuilding the tree (keeps expansion state). */
+    private void refreshTreeLabels(JTree tree) {
+        DefaultTreeModel model = (DefaultTreeModel) tree.getModel();
+        java.util.Enumeration<?> nodes = ((DefaultMutableTreeNode) model.getRoot()).breadthFirstEnumeration();
+        while (nodes.hasMoreElements())
+            model.nodeChanged((javax.swing.tree.TreeNode) nodes.nextElement());
     }
 
     private JDialog showRenderProgressWindow() {

@@ -95,12 +95,106 @@ public class SmokeTest {
         System.out.println("== Entities YAML (" + yaml.length() + " chars)");
         System.out.println(yaml);
 
+        for (Entity e : others)
+            if (e.isDeviceGroupWithoutEntities())
+                System.out.println("WARNING: " + e.getName() + " has no entities selected (not shown in YAML)");
+
         if (builtIn) {
             check(lights.size() == 1, "expected 1 light entity, got " + lights.size());
-            check(others.size() == 2, "expected 2 other entities, got " + others.size());
+            check(others.size() == 3, "expected 3 other entities, got " + others.size());
             for (String id : new String[] {"light.test", "sensor.temp", "binary_sensor.door"})
                 check(yaml.contains(id), "YAML does not mention " + id);
+            checkDeviceGroup(home, controller, m, yaml);
+            checkLeadingPipeAttribute(controller, m);
         }
+        checkRenderReuse();
+    }
+
+    /* R-2: Attribute "|attr" (= own entity) together with Additional entities used to throw
+     * IndexOutOfBoundsException in Entity.buildYaml, aborting the render without floorplan.yaml. */
+    private static void checkLeadingPipeAttribute(Controller controller, Method generateYaml) throws Exception {
+        Entity sensor = findEntity(controller, "sensor.temp");
+        sensor.setDisplayType(Entity.DisplayType.LABEL);
+        sensor.setAttribute("|current_temperature");
+        sensor.setAdditionalEntities("sensor.temp_outdoor");
+        String yaml = (String) generateYaml.invoke(controller);
+        System.out.println();
+        System.out.println("== Entities YAML with sensor.temp attribute \"|current_temperature\" + additional entity");
+        System.out.println(yaml);
+        check(yaml.contains("entity: sensor.temp\n    title: Temp\n    attribute: current_temperature\n"),
+            "oval primary line lacks own entity with attribute current_temperature");
+        check(yaml.contains("entity: sensor.temp_outdoor"), "oval lacks the additional entity");
+        check(!yaml.contains("attribute: |"), "raw \"|\" leaked into an attribute line");
+
+        // Single label (no additional entities): "|attr" must not become a YAML block scalar either.
+        sensor.setAdditionalEntities("");
+        yaml = (String) generateYaml.invoke(controller);
+        check(yaml.contains("entity: sensor.temp\n    title: Temp\n    attribute: current_temperature\n"),
+            "single label lacks attribute current_temperature");
+        check(!yaml.contains("attribute: |"), "raw \"|\" leaked into the single label attribute");
+
+        // Only a pipe: no exception, own entity without attribute.
+        sensor.setAttribute("|");
+        sensor.setAdditionalEntities("sensor.temp_outdoor");
+        yaml = (String) generateYaml.invoke(controller);
+        check(yaml.contains("entity: sensor.temp\n    title: Temp\n    style:"), "attribute \"|\" should give own entity without attribute");
+
+        sensor.resetToDefaults();
+    }
+
+    /* R-1: render reuse decisions (pure static helpers in Controller, no rendering). */
+    private static void checkRenderReuse() {
+        Long v;
+        v = Controller.renderReuseValidSince("abc", "fingerprint=abc\n", 1000L, null);
+        check(v != null && v == 1000L, "R-1 same config -> resume");
+        check(Controller.renderReuseValidSince("abc", "fingerprint=xyz\n", 1000L, "abc") == null, "R-1 changed config -> new marker");
+        v = Controller.renderReuseValidSince("abc", null, 0, "abc");
+        check(v != null && v == Controller.RENDER_REUSE_ALL, "R-1 legacy dir migrated");
+        check(Controller.renderReuseValidSince("abc", null, 0, "") == null, "R-1 no marker, no legacy -> changed");
+        v = Controller.renderReuseValidSince("abc", "fingerprint=abc\r\nreuseOlderImages=true\r\n", 1000L, null);
+        check(v != null && v == Controller.RENDER_REUSE_ALL, "R-1 migrated marker");
+        check(Controller.canReuseImage(true, true, 1000L, 1000L), "R-1 same tick reused");
+        check(!Controller.canReuseImage(true, true, 999L, 1000L), "R-1 older stale");
+        check(!Controller.canReuseImage(false, true, 2000L, 1000L), "R-1 checkbox off");
+        System.out.println("== Render reuse checks (R-1): OK");
+    }
+
+    /* device.xyz: without a selection only a YAML comment, with one an oval of state-labels,
+     * and the selection is stored in the Home (survives a new Controller = reopening). */
+    private static void checkDeviceGroup(Home home, Controller controller, Method generateYaml, String yaml) throws Exception {
+        String key = "com.shmuelzon.HomeAssistantFloorPlan.device.xyz.selectedEntities";
+        Entity device = findEntity(controller, "device.xyz");
+        check(device.isDeviceGroupWithoutEntities(), "device.xyz should report no entities selected");
+        check(yaml.contains("  # device.xyz: no entities selected"), "YAML lacks the no-entities hint for device.xyz");
+        check(!yaml.contains("entity: device.xyz"), "device.xyz must not be emitted as an entity");
+
+        device.setSelectedEntities("sensor.xyz_temperature, sensor.xyz_humidity|unit_of_measurement");
+        check("sensor.xyz_temperature, sensor.xyz_humidity|unit_of_measurement".equals(home.getProperty(key)),
+            "selectedEntities not stored in Home, got " + home.getProperty(key));
+        check(!device.isDeviceGroupWithoutEntities(), "device.xyz still reports no entities after setSelectedEntities");
+
+        Controller reopened = new Controller(home);
+        String yaml2 = (String) generateYaml.invoke(reopened);
+        System.out.println();
+        System.out.println("== Entities YAML with device.xyz selection (" + yaml2.length() + " chars)");
+        System.out.println(yaml2);
+        check(!yaml2.contains("# device.xyz"), "hint still present after selection");
+        check(yaml2.contains("entity: sensor.xyz_temperature"), "oval lacks sensor.xyz_temperature");
+        check(yaml2.contains("entity: sensor.xyz_humidity\n    title: "), "oval lacks sensor.xyz_humidity");
+        check(yaml2.contains("attribute: unit_of_measurement"), "oval lacks the |attribute of the second line");
+        check(yaml2.contains("border-radius: 16px"), "no oval (pill) style in YAML");
+        check(yaml2.indexOf("entity: sensor.xyz_temperature") < yaml2.indexOf("entity: sensor.xyz_humidity"),
+            "first selected entity must be the top line");
+
+        findEntity(reopened, "device.xyz").setSelectedEntities("");
+        check(home.getProperty(key) == null, "empty selection should remove the setting");
+    }
+
+    private static Entity findEntity(Controller controller, String name) {
+        for (Entity e : controller.getOtherEntities())
+            if (name.equals(e.getName()))
+                return e;
+        throw new AssertionError("entity not found: " + name);
     }
 
     private static void printEntity(Entity e) {
@@ -141,6 +235,14 @@ public class SmokeTest {
         door.setX(200);
         door.setY(300);
         home.addPieceOfFurniture(door);
+
+        // Device group: renders only once entity ids are selected.
+        HomePieceOfFurniture device = new HomePieceOfFurniture(
+            new CatalogPieceOfFurniture("Device", null, null, 10, 10, 10, true, false));
+        device.setName("device.xyz");
+        device.setX(400);
+        device.setY(300);
+        home.addPieceOfFurniture(device);
 
         // Not an HA entity name, must be ignored.
         HomePieceOfFurniture table = new HomePieceOfFurniture(

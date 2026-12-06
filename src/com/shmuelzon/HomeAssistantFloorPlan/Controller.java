@@ -91,7 +91,19 @@ public class Controller {
     private static final String CONTROLLER_CAMERA_PITCH = "cameraPitch";
     private static final String CONTROLLER_CAMERA_FOV = "cameraFieldOfView";
     private static final String CONTROLLER_CAMERA_LENS = "cameraLens";
+    /* Legacy (2d6b00e): fingerprint of the last *completed* render, stored in the .sh3d. Since R-1
+     * the source of truth is the marker file next to the images (RENDER_FINGERPRINT_FILE_NAME);
+     * this key is only read once to migrate output directories that have no marker yet, and is
+     * no longer written. Key name is file format - do not rename. */
     private static final String CONTROLLER_LAST_RENDER_FINGERPRINT = "lastRenderFingerprint";
+    /* Marker file in the renders directory: which configuration the images in this directory
+     * belong to. Its modification time is the moment that configuration took over: images older
+     * than the marker are from an earlier configuration and are never reused. */
+    static final String RENDER_FINGERPRINT_FILE_NAME = ".render-fingerprint";
+    private static final String RENDER_FINGERPRINT_KEY = "fingerprint=";
+    private static final String RENDER_REUSE_OLDER_IMAGES_LINE = "reuseOlderImages=true";
+    /* validSince value meaning "every existing image is trusted" (migrated legacy directory). */
+    static final long RENDER_REUSE_ALL = Long.MIN_VALUE;
 
     private Home home;
     private Settings settings;
@@ -119,6 +131,8 @@ public class Controller {
     private String outputRendersDirectoryName;
     private String outputFloorplanDirectoryName;
     private boolean useExistingRenders;
+    /* Only during render(): existing images are reused only if modified at or after this time. */
+    private long renderReuseValidSince = Long.MAX_VALUE;
     private String haUrl;
     private String haApiToken;
     private List<String> cachedHaEntityIds = new ArrayList<>();
@@ -838,35 +852,125 @@ public class Controller {
         }
     }
 
+    /* Decides, without touching the disk, whether images found in a renders directory may be
+     * reused. Pure function so it can be tested without rendering.
+     *   currentFingerprint: computeRenderFingerprint() of the current configuration (may be null)
+     *   markerContent:      content of RENDER_FINGERPRINT_FILE_NAME, or null if it does not exist
+     *   markerMtime:        modification time of the marker (ms), ignored if markerContent is null
+     *   legacyFingerprint:  old CONTROLLER_LAST_RENDER_FINGERPRINT setting (may be null/empty)
+     * Returns null if the configuration changed (a fresh marker must be written and only images
+     * newer than it may be reused), RENDER_REUSE_ALL if every existing image belongs to the current
+     * configuration, otherwise the earliest modification time an image must have to be reused. */
+    static Long renderReuseValidSince(String currentFingerprint, String markerContent, long markerMtime, String legacyFingerprint) {
+        if (currentFingerprint == null)
+            return null;
+        if (markerContent == null) {
+            /* No marker yet: directory rendered by an older plugin version (or new/empty). The old
+             * settings key was only written after a complete run, so if it matches, the images on
+             * disk are a complete set for this configuration. */
+            if (currentFingerprint.equals(legacyFingerprint))
+                return RENDER_REUSE_ALL;
+            return null;
+        }
+        String storedFingerprint = null;
+        boolean reuseOlderImages = false;
+        for (String line : markerContent.split("\\r?\\n")) {
+            line = line.trim();
+            if (line.startsWith(RENDER_FINGERPRINT_KEY))
+                storedFingerprint = line.substring(RENDER_FINGERPRINT_KEY.length());
+            else if (line.equals(RENDER_REUSE_OLDER_IMAGES_LINE))
+                reuseOlderImages = true;
+        }
+        if (!currentFingerprint.equals(storedFingerprint))
+            return null;
+        return reuseOlderImages ? RENDER_REUSE_ALL : markerMtime;
+    }
+
+    /* True if an existing image file may be used instead of rendering/computing it again. */
+    static boolean canReuseImage(boolean useExistingRenders, boolean fileExists, long fileMtime, long validSince) {
+        return useExistingRenders && fileExists && fileMtime >= validSince;
+    }
+
+    private boolean canReuseImage(File file) {
+        /* Same clock as the marker (Files.getLastModifiedTime): on Java 8/Linux File.lastModified()
+         * drops the milliseconds (JDK-8177809), which would make same-second images look stale. */
+        if (!file.exists())
+            return false;
+        long mtime;
+        try {
+            mtime = Files.getLastModifiedTime(file.toPath()).toMillis();
+        } catch (IOException e) {
+            return false;
+        }
+        return canReuseImage(useExistingRenders, true, mtime, renderReuseValidSince);
+    }
+
+    private java.nio.file.Path renderFingerprintFile() {
+        return Paths.get(outputRendersDirectoryName, RENDER_FINGERPRINT_FILE_NAME);
+    }
+
+    /* Reads the marker of the current renders directory and applies renderReuseValidSince(). */
+    private Long readRenderReuseValidSince(String currentFingerprint) {
+        java.nio.file.Path marker = renderFingerprintFile();
+        String content = null;
+        long mtime = 0;
+        boolean markerUnreadable = false;
+        try {
+            if (Files.isRegularFile(marker)) {
+                content = new String(Files.readAllBytes(marker), StandardCharsets.UTF_8);
+                mtime = Files.getLastModifiedTime(marker).toMillis();
+            }
+        } catch (IOException e) {
+            content = null;  /* unreadable marker = treat as changed, never reuse stale images */
+            markerUnreadable = true;
+        }
+        /* The legacy key is only a migration aid for directories without any marker; an existing
+         * but unreadable marker must not fall back to it. */
+        String legacyFingerprint = (content == null && !markerUnreadable)
+            ? settings.get(CONTROLLER_LAST_RENDER_FINGERPRINT, "") : null;
+        return renderReuseValidSince(currentFingerprint, content, mtime, legacyFingerprint);
+    }
+
     /* Read-only check the UI can call before rendering starts, to tell the user whether this
      * run will reuse existing renders or force a full re-render, and why. Mirrors the same
-     * comparison render() makes internally - see computeRenderFingerprint() for exactly what
-     * counts as "render-affecting". */
+     * decision render() makes internally - see computeRenderFingerprint() for exactly what
+     * counts as "render-affecting" and renderReuseValidSince() for the decision. */
     public boolean hasRenderAffectingChanges() {
-        String currentFingerprint = computeRenderFingerprint();
-        String lastFingerprint = settings.get(CONTROLLER_LAST_RENDER_FINGERPRINT, "");
-        return currentFingerprint == null || !currentFingerprint.equals(lastFingerprint);
+        return readRenderReuseValidSince(computeRenderFingerprint()) == null;
     }
 
     public void render() throws IOException, InterruptedException {
         stopRequested = false;
-
-        /* Automatic re-render detection: if nothing that affects the rendered images changed
-         * since the last successful render, honor "use existing renders" as normal (fast,
-         * per-file reuse). Otherwise force a full re-render for this run so stale images can
-         * never be silently reused, regardless of the checkbox. */
-        String currentFingerprint = computeRenderFingerprint();
-        String lastFingerprint = settings.get(CONTROLLER_LAST_RENDER_FINGERPRINT, "");
-        boolean savedUseExistingRenders = useExistingRenders;
-        boolean renderAffectingChange = currentFingerprint == null || !currentFingerprint.equals(lastFingerprint);
-        if (renderAffectingChange)
-            useExistingRenders = false;
         propertyChangeSupport.firePropertyChange(Property.COMPLETED_RENDERS.name(), numberOfCompletedRenders, 0);
         numberOfCompletedRenders = 0;
 
         try {
             Files.createDirectories(Paths.get(outputRendersDirectoryName));
             Files.createDirectories(Paths.get(outputFloorplanDirectoryName));
+
+            /* Automatic re-render detection (R-1). The marker next to the images records which
+             * configuration they belong to; it is written at the *start* of a run, so a run that is
+             * stopped or fails can be resumed by the next run with the same configuration ("use
+             * existing renders" then skips every image already on disk). If something render-
+             * affecting changed, a fresh marker is written and its modification time becomes the
+             * cut-off: images older than it are from the old configuration and are re-rendered,
+             * even if this run is interrupted half-way and resumed later. The cut-off is the
+             * marker's own mtime (set by the same file system clock as the images), so clock skew
+             * on network shares does not matter. */
+            String currentFingerprint = computeRenderFingerprint();
+            Long validSince = readRenderReuseValidSince(currentFingerprint);
+            if (validSince == null) {
+                java.nio.file.Path marker = renderFingerprintFile();
+                Files.write(marker, (RENDER_FINGERPRINT_KEY + (currentFingerprint == null ? "" : currentFingerprint) + "\n")
+                    .getBytes(StandardCharsets.UTF_8));
+                /* currentFingerprint == null never matches, so nothing will be reused */
+                validSince = currentFingerprint == null ? Long.MAX_VALUE : Files.getLastModifiedTime(marker).toMillis();
+            } else if (validSince == RENDER_REUSE_ALL && !Files.isRegularFile(renderFingerprintFile())) {
+                /* Migrating a directory rendered before R-1: remember that all its images are valid. */
+                Files.write(renderFingerprintFile(), (RENDER_FINGERPRINT_KEY + currentFingerprint + "\n"
+                    + RENDER_REUSE_OLDER_IMAGES_LINE + "\n").getBytes(StandardCharsets.UTF_8));
+            }
+            renderReuseValidSince = validSince;
 
             generateTransparentImage(outputFloorplanDirectoryName + File.separator + TRANSPARENT_IMAGE_NAME + ".png");
             String yaml = String.format(
@@ -894,9 +998,6 @@ public class Controller {
             yaml += generateEntitiesYaml();
 
             Files.write(Paths.get(outputDirectoryName + File.separator + "floorplan.yaml"), yaml.getBytes());
-
-            if (currentFingerprint != null)
-                settings.set(CONTROLLER_LAST_RENDER_FINGERPRINT, currentFingerprint);
         } catch (InterruptedIOException e) {
             throw new InterruptedException();
         } catch (ClosedByInterruptException e) {
@@ -904,7 +1005,7 @@ public class Controller {
         } catch (IOException e) {
             throw e;
         } finally {
-            useExistingRenders = savedUseExistingRenders;
+            renderReuseValidSince = Long.MAX_VALUE;
             restoreEntityConfiguration();
         }
     }
@@ -1146,7 +1247,7 @@ public class Controller {
 
         if (stopRequested || Thread.interrupted())
             throw new InterruptedException();
-        if (useExistingRenders && Files.exists(Paths.get(fileName))) {
+        if (canReuseImage(new File(fileName))) {
             propertyChangeSupport.firePropertyChange(Property.COMPLETED_RENDERS.name(), numberOfCompletedRenders, ++numberOfCompletedRenders);
             return ImageIO.read(Files.newInputStream(Paths.get(fileName)));
         }
@@ -1192,7 +1293,7 @@ public class Controller {
         String imageExtension = createOverlayImage ? "png" : getFloorplanImageExtention();
         File floorPlanFile = new File(outputFloorplanDirectoryName + File.separator + name + "." + imageExtension);
 
-        if (useExistingRenders && floorPlanFile.exists()) {
+        if (canReuseImage(floorPlanFile)) {
             return ImageIO.read(floorPlanFile);
         }
 
@@ -1224,7 +1325,7 @@ public class Controller {
 
     private BufferedImage generateRedTintedImage(BufferedImage image, String imageName) throws IOException {
         File redTintedFile = new File(outputFloorplanDirectoryName + File.separator + imageName + ".red.png");
-        if (useExistingRenders && redTintedFile.exists())
+        if (canReuseImage(redTintedFile))
             return ImageIO.read(redTintedFile);
         BufferedImage tintedImage = new BufferedImage(image.getWidth(), image.getHeight(), BufferedImage.TYPE_INT_ARGB);
 
